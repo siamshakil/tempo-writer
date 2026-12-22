@@ -1,0 +1,211 @@
+# Tempo Write - Product Requirements Document
+
+| | |
+|---|---|
+| Version | 0.8.0 |
+| Date | 2026-12-22 |
+| Platform | Windows 10/11, 64-bit (tested on Windows 11) |
+| Program file | `TempoWriter.exe` (single file, no installer) |
+| Status | All features below are built, unless listed under "Not included" |
+
+## 1. Purpose
+
+A simple, distraction-free text editor that shows a live word count and a writing timer. It is meant for timed writing, so it never checks or corrects spelling or grammar.
+
+## 2. Goals
+
+- Write plain text with the word count and timer always in view.
+- Start, pause and reset the timer without leaving the keyboard.
+- Start fast, work offline, and need no installation.
+- Never lose text without asking first, even after a crash.
+
+## 3. Features
+
+### 3.1 Editor
+- Plain text editing with undo and redo. One undo takes back about two seconds of typing, not everything.
+- Text sits in a centred column. Its width is set in characters per line (40 to 140, normally 75), or it uses the full window.
+- **Line wrapping** can be turned off. Long lines then run past the edge, with a scroll bar below, and the text uses the full window width.
+- **Line numbers** can be turned on. They count lines, not rows, so a wrapped line has one number. The number of the current line is brighter.
+- **Smooth scrolling:** each step of the mouse wheel glides three lines in 0.35 seconds, speeding up softly and slowing down softly. Touchpads follow the fingers directly.
+- **Gliding cursor:** moves smoothly to its new place and stretches into a trail on the way, like in Neovide. Short steps are quicker, so it keeps up with typing.
+- Page Up and Page Down move the cursor and the text by one screen, less one line. With Shift, they select.
+- A file opens with the cursor at the start.
+- No spelling, grammar or autocorrect functions.
+- Characters missing from the chosen font, such as Bangla, are shown with a Windows font.
+
+### 3.2 Files and tabs
+- Opens and saves `.txt` and `.md` files. Markdown is shown as plain text, not rendered.
+- New documents are called `doc 01.md`, `doc 02.md` and so on until they are saved.
+- Several files can be open at once, as tabs at the bottom. Each tab has its own undo history.
+- A dot on the tab, and `*` in the title, mark unsaved changes.
+- Asks before closing a tab or the app with unsaved changes: Save, Don't save, Cancel.
+- **Crash recovery:** unsaved text is copied to a safe place about every five seconds. After a crash or power cut, it is back at the next start, marked as unsaved. Closing normally removes the copy.
+- **Safe saving:** writes a new file and then swaps it in, so a crash while saving leaves the old or the new text, never half of one.
+- **Changes by other programs:** if the file was changed since it was opened, saving asks first: Save as, Overwrite, Cancel.
+- A file can only be open in one tab.
+- Keeps a file's line endings (Windows or Unix) and byte order mark.
+- Refuses files that are not UTF-8 text, so they cannot be damaged by saving.
+- Files can be passed on the command line, so "Open with" works.
+
+### 3.3 Split view
+- Shows two documents at once, side by side or stacked. Turned on in the menu or with a shortcut, and off the same way.
+- The other pane shows the next tab. If there is only one tab, it gets a new document.
+- Click a pane to write in it. Word count, search, Log time and saving belong to that pane, which has a dot before its name.
+- Clicking a tab shows it in the active pane. If it is already in the other pane, that pane becomes the active one, so a document is never shown twice.
+- Drag the line between the panes to resize them, or double-click it to make them equal.
+- Side by side, the sheets fill their panes. The text keeps its line length, in the middle of the sheet.
+- Each pane scrolls on its own. Zen mode shows only the active one.
+- Always off at start.
+
+### 3.4 Word count
+- Shown in the status bar and updated while typing.
+- Words are separated by spaces or line breaks.
+- Standalone punctuation and logged times such as `[00:12:34]` are not counted.
+
+- With text selected, shows its word count too ("12 of 180 words").
+- **Word goal:** shows "180 / 250 words" and a progress line. Click the word count to set it, or to see details.
+- **Speed:** words per minute while the timer runs, after the first ten seconds. Deleted words are subtracted, and words pasted while the timer runs count too. In a narrow window, it is only in the details.
+
+### 3.5 Timer
+- Start, Pause, Resume and Reset, in the status bar.
+- Counts up from zero, or down from a set time. Counting up goes on until stopped, or ends at a set time.
+- Set times go up to 10 hours, with presets of 20, 40 and 60 minutes. The length can be typed, such as `27s`, `5m`, `1m 30s` or `1:30`. A number on its own is in minutes.
+- **Pomodoro:** the tomato button starts a 25-minute countdown. When it ends, a tomato 🍅 is added below the text it was started in, next to any tomatoes already there. The cursor stays where it is. Stopping early adds nothing. The usual timer settings come back afterwards.
+- Keeps correct time while the window is minimized.
+- When the set time is over, shows "Time's up!", flashes the taskbar button and plays a sound. The sound can be turned off.
+- **Log time** (Ctrl+P) adds the timer's current time on a new line at the end of the text, as one undo step.
+- The status bar also shows the clock.
+
+### 3.6 Find and replace
+- Opens as a bar docked below the title bar, filled in with the selected text. Pressing Ctrl+F again with other text selected searches for that.
+- Matches are highlighted while typing, with the current one in a different colour, and counted ("2 of 12").
+- Three modes:
+  - **Plain:** exactly the typed text.
+  - **Wildcard:** `?` is any one character, `*` any number of characters, within one line. At the start or end of the search, `*` stands for the rest of the word.
+  - **Regex:** regular expressions. The replacement can use `$1`, `${name}`, `\n` and `\t`.
+- Optional Match case.
+- **Copy matches** copies the text of all matches to the clipboard, one per line.
+- **Replace** replaces the current match and moves to the next. **Replace all** is one undo step.
+- An incomplete regex shows a short message instead of failing.
+
+### 3.7 Appearance
+- Modern look: floating rounded bars, icons, soft shadows and the Windows interface font.
+- Five themes, switched with the sun button left of minimize, or in the Appearance window:
+
+  | Theme | Background | Text |
+  |---|---|---|
+  | Sky | Light blue gradient | Near black |
+  | Sunset | Night violet through rose and orange to gold | Warm white |
+  | Jade | Charcoal green through emerald and jade to mint, with gold accents | Near white |
+  | Dark | Pure black | White |
+  | White | Pure white | Black |
+
+- Font picker with search, listing every installed font. Applies to all tabs.
+- Text size from 10 to 72, in the Appearance window or with Ctrl+scroll.
+- **Motion window**, in the menu: distance, duration, soft start and soft stop of scrolling, with a curve of the speed, and the cursor's glide time (0 turns it off). The text can be scrolled while it is open, to try the settings.
+- Theme, text size, line length, wrapping, line numbers and font are together in the Appearance window, in the menu.
+- Full screen, which hides the title bar.
+- **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
+- Own title bar and app icon.
+
+### 3.8 Remembered between runs
+Theme, font, text size, line length, wrapping, line numbers, motion, word goal, sound, and window position and size. Stored in `%APPDATA%\Tempo Write`.
+
+## 4. Keyboard shortcuts
+
+| Shortcut | Action |
+|---|---|
+| Ctrl+N or Ctrl+T | New tab |
+| Ctrl+O | Open |
+| Ctrl+S / Ctrl+Shift+S | Save / Save as |
+| Ctrl+W | Close tab |
+| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Z / Ctrl+Y | Undo / redo |
+| Ctrl+F or Ctrl+H | Find and replace |
+| Enter or F3 / Shift+Enter or Shift+F3 | Next / previous match |
+| Esc | Close the search bar, or else leave zen mode |
+| F5 / Shift+F5 | Start or pause / reset the timer |
+| F11 | Full screen on or off |
+| Page Up / Page Down | Move by one screen (with Shift: select) |
+| F12 or Ctrl+Shift+F | Zen mode on or off (on some laptops, F12 needs Fn) |
+| Ctrl+P | Log time |
+| Alt+V | Split view side by side, on or off |
+| Alt+H | Split view stacked, on or off |
+| Ctrl+E | Go to the other pane |
+| Alt+Z | Line wrapping on or off |
+| Ctrl+L | Line numbers on or off |
+| Ctrl+scroll | Text size |
+| Shift+scroll | Move sideways, with wrapping off |
+
+## 5. Known limits
+
+- A crash can lose the last five seconds or so of typing.
+- Changes by other programs are noticed when saving, not at the moment they happen.
+- **Very large files are slow:** typing is smooth up to about 500 KB (some 80,000 words), but lags noticeably at 2 MB (some 330,000 words). The app goes through the whole text at every redraw, not just the visible part, mostly because of how the GUI library's text box works. Accepted for now: a real fix needs a custom text box, which is a lot of work and risk for a rare case. With split view, both documents count.
+- Letters are smoothed in shades of grey, not with ClearType, so they look slightly rougher than in some Windows apps on low-resolution screens. This comes from the GUI library.
+- Hovering over maximize does not show the Windows 11 snap layouts, because the app draws its own title bar.
+- Regex has no lookahead, lookbehind or backreferences in the search pattern. In return, no pattern can freeze the app.
+- Only about 5,000 matches around the current one are highlighted. Counting, copying and replacing cover all matches.
+- The program is not digitally signed, so Windows may show a warning on other computers.
+
+## 6. Not included
+
+- Spelling or grammar checking, by design.
+- Markdown rendering.
+- Rich text, images, printing or PDF export.
+
+## 7. Technical overview
+
+Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in about a quarter of a second and uses about 125 MB of memory.
+
+| File | Purpose |
+|---|---|
+| `src/main.rs` | Starts the app |
+| `src/app.rs` | Commands, saving, settings |
+| `src/app/view.rs` | Everything on screen |
+| `src/app/tests.rs` | Interface tests |
+| `src/widgets.rs` | Buttons and other controls in the app's style |
+| `src/recovery.rs` | Recovery after a crash |
+| `src/sys.rs` | Windows functions: sound and swapping files |
+| `src/title_bar.rs` | Title bar and window resizing |
+| `src/document.rs` | Opening, saving and word count |
+| `src/timer.rs` | Timer |
+| `src/search.rs` | Find and replace |
+| `src/scroll.rs` | Smooth scrolling |
+| `src/cursor.rs` | Gliding cursor |
+| `src/motion.rs` | Settings for scrolling and the cursor |
+| `src/fonts.rs` | Interface, icon and installed fonts |
+| `src/theme.rs` | Theme colours |
+| `build.rs` | Puts the icon into the program file |
+| `assets/` | Icon files and the script that draws them (needs Python with Pillow) |
+
+### Build and test
+
+Needs Rust (stable, MSVC) and the Microsoft C++ Build Tools. Run in the project folder:
+
+```powershell
+cargo build --release
+```
+
+The result is `~\.cache\cargo_target\tempo_writer\release\TempoWriter.exe`, outside the vault so that Syncthing does not copy the build files (set in `.cargo/config.toml`).
+
+```powershell
+cargo test
+```
+
+A slower test that tries every installed font:
+
+```powershell
+cargo test -- --ignored
+```
+
+## 8. Future updates
+
+Nothing is planned at the moment.
+
+## 9. Other ideas
+
+Not agreed or started.
+
+- Faster typing in very large files (several hundred kilobytes and more).
+- A digital signature, so Windows shows no warning on other computers.

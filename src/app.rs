@@ -1,0 +1,1032 @@
+//! The app's state and what its commands do. How it looks is in `view`.
+
+mod view;
+
+#[cfg(test)]
+mod tests;
+
+use std::{
+    ops::RangeInclusive,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use chrono::Timelike as _;
+use eframe::egui::{
+    self, FontId, Id, Key, Modifiers, ViewportCommand,
+    text::{CCursor, CCursorRange},
+    text_edit::TextEditState,
+    util::undoer::{Settings, Undoer},
+};
+
+use crate::{
+    cursor::Cursor,
+    document::{Document, count_words, same_file},
+    fonts::{self, SystemFonts},
+    motion::Motion,
+    recovery::{LeftBehind, Recovery},
+    scroll::Glide,
+    search::Search,
+    sys,
+    theme::Theme,
+    timer::Timer,
+};
+
+const FONT_SIZES: RangeInclusive<f32> = 10.0..=72.0;
+/// Characters per line.
+const TEXT_WIDTHS: RangeInclusive<u32> = 40..=140;
+const MAX_GOAL: usize = 100_000;
+/// How often unsaved text is copied to a safe place.
+const RECOVERY_INTERVAL: Duration = Duration::from_secs(5);
+/// Writing speed means little before this.
+const SPEED_AFTER: Duration = Duration::from_secs(10);
+
+/// Names of the saved settings.
+mod key {
+    pub const FONT: &str = "font";
+    pub const FONT_FILE: &str = "font_file";
+    pub const FONT_SIZE: &str = "font_size";
+    pub const THEME: &str = "theme";
+    pub const TEXT_WIDTH: &str = "text_width";
+    pub const FULL_WIDTH: &str = "full_width";
+    pub const LINE_NUMBERS: &str = "line_numbers";
+    pub const WRAP: &str = "wrap";
+    pub const MOTION: &str = "motion";
+    pub const GOAL: &str = "goal";
+    pub const SOUND: &str = "sound";
+}
+
+const CTRL_SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Command {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    CloseTab(u64),
+    NextTab,
+    PreviousTab,
+    ToggleTimer,
+    ResetTimer,
+    StartPomodoro,
+    LogTime,
+    ToggleFullscreen,
+    ToggleZen,
+    ToggleLineNumbers,
+    ToggleWrap,
+    /// Shows two documents at once, or goes back to one.
+    ToggleSplit(Direction),
+    OtherPane,
+    OpenSearch,
+    CloseSearch,
+    FindNext,
+    FindPrevious,
+    Replace,
+    ReplaceAll,
+    CopyMatches,
+}
+
+/// Checked in order, so shortcuts with Shift must come before those without.
+const SHORTCUTS: [(Modifiers, Key, Command); 22] = [
+    (CTRL_SHIFT, Key::S, Command::SaveAs),
+    (Modifiers::COMMAND, Key::S, Command::Save),
+    (Modifiers::COMMAND, Key::N, Command::New),
+    (Modifiers::COMMAND, Key::T, Command::New),
+    (Modifiers::COMMAND, Key::O, Command::Open),
+    (CTRL_SHIFT, Key::Tab, Command::PreviousTab),
+    (Modifiers::COMMAND, Key::Tab, Command::NextTab),
+    (Modifiers::SHIFT, Key::F5, Command::ResetTimer),
+    (Modifiers::NONE, Key::F5, Command::ToggleTimer),
+    (Modifiers::NONE, Key::F11, Command::ToggleFullscreen),
+    (Modifiers::NONE, Key::F12, Command::ToggleZen),
+    // On some laptops, F12 does something else unless Fn is held.
+    (CTRL_SHIFT, Key::F, Command::ToggleZen),
+    (Modifiers::COMMAND, Key::P, Command::LogTime),
+    (
+        Modifiers::ALT,
+        Key::H,
+        Command::ToggleSplit(Direction::Stacked),
+    ),
+    (
+        Modifiers::ALT,
+        Key::V,
+        Command::ToggleSplit(Direction::SideBySide),
+    ),
+    (Modifiers::COMMAND, Key::E, Command::OtherPane),
+    (Modifiers::COMMAND, Key::L, Command::ToggleLineNumbers),
+    (Modifiers::ALT, Key::Z, Command::ToggleWrap),
+    (Modifiers::COMMAND, Key::F, Command::OpenSearch),
+    (Modifiers::COMMAND, Key::H, Command::OpenSearch),
+    (Modifiers::SHIFT, Key::F3, Command::FindPrevious),
+    (Modifiers::NONE, Key::F3, Command::FindNext),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Direction {
+    SideBySide,
+    Stacked,
+}
+
+/// Two documents on screen. The active one is as always `App::active`, so everything that
+/// works on a document works on the pane being written in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Split {
+    direction: Direction,
+    /// The document in the other pane. Never the active one.
+    other: u64,
+    /// Whether the active document is in the second pane, on the right or below.
+    second: bool,
+    /// The first pane's part of the space.
+    ratio: f32,
+}
+
+/// Something to say or ask before anything else.
+#[derive(Clone, Debug, PartialEq)]
+enum Dialog {
+    CloseTab(u64),
+    Quit,
+    /// Another program changed the file that is being saved.
+    Changed {
+        id: u64,
+        next: Next,
+    },
+    /// Text was brought back after a crash. Holds the number of documents.
+    Recovered(usize),
+    Error(String),
+}
+
+/// What to do after saving.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Next {
+    Stay,
+    CloseTab,
+    Quit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Answer {
+    Save,
+    SaveAs,
+    Discard,
+    Cancel,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum How {
+    /// Asks for a name if there is none, and before losing another program's changes.
+    Normal,
+    ChoosePath,
+    Overwrite,
+}
+
+pub struct App {
+    docs: Vec<Document>,
+    active: usize,
+    split: Option<Split>,
+    next_id: u64,
+    next_untitled: usize,
+    title: String,
+    dialog: Option<Dialog>,
+    quitting: bool,
+
+    timer: Timer,
+    /// Play a sound when a countdown ends.
+    sound: bool,
+    /// The document that gets a tomato when the pomodoro ends.
+    pomodoro_doc: u64,
+    /// Words added minus words deleted while the timer ran.
+    written: i64,
+    /// Words to write, or 0 for no goal.
+    goal: usize,
+
+    theme: Theme,
+    applied_theme: Option<Theme>,
+    font_size: f32,
+    /// Name of the chosen font, or empty for the default one.
+    font: String,
+    /// Where that font is, to load it without reading all fonts.
+    font_file: Option<PathBuf>,
+    /// The font last handed to egui.
+    installed_font: String,
+    /// Loaded when first needed.
+    system_fonts: Option<SystemFonts>,
+    /// Characters per line.
+    text_width: u32,
+    full_width: bool,
+    line_numbers: bool,
+    /// Break long lines to fit, instead of scrolling sideways.
+    wrap: bool,
+    /// Only the text: the bars are hidden until the mouse reaches their edge.
+    zen: bool,
+    /// A short message on top of the text, and when it appeared.
+    notice: Option<(&'static str, Instant)>,
+    appearance_open: bool,
+    motion: Motion,
+    motion_open: bool,
+    font_filter: String,
+
+    focus_editor: bool,
+    scroll_to_end: bool,
+    scroll_to_cursor: bool,
+    /// Movement of the text by the mouse wheel.
+    glide: Glide,
+    /// The same in the other pane.
+    other_glide: Glide,
+    cursor: Cursor,
+    /// Whether the last scrolling came from a wheel with steps, not a touchpad.
+    wheel_steps: bool,
+
+    search: Search,
+    search_open: bool,
+    focus_search: bool,
+    scroll_to_match: bool,
+    /// When matches were last copied, to confirm it on the button.
+    copied_at: Option<Instant>,
+
+    recovery: Option<Recovery>,
+    /// The unsaved documents in the recovery copy, with their revisions.
+    recovery_holds: Vec<(u64, u64)>,
+    recovery_written: Option<Instant>,
+}
+
+impl App {
+    pub fn new(
+        files: Vec<PathBuf>,
+        storage: Option<&dyn eframe::Storage>,
+        recovery_dir: Option<&Path>,
+    ) -> Self {
+        let stored = |key| storage.and_then(|s| s.get_string(key));
+        let mut app = Self {
+            docs: Vec::new(),
+            active: 0,
+            split: None,
+            next_id: 0,
+            next_untitled: 1,
+            title: String::new(),
+            dialog: None,
+            quitting: false,
+
+            timer: Timer::default(),
+            sound: stored(key::SOUND).is_none_or(|s| s == "true"),
+            pomodoro_doc: 0,
+            written: 0,
+            goal: stored(key::GOAL)
+                .and_then(|s| s.parse().ok())
+                .map_or(0, |goal: usize| goal.min(MAX_GOAL)),
+
+            theme: stored(key::THEME)
+                .and_then(|name| Theme::from_name(&name))
+                .unwrap_or_default(),
+            applied_theme: None,
+            font_size: stored(key::FONT_SIZE)
+                .and_then(|s| s.parse().ok())
+                .filter(|size| FONT_SIZES.contains(size))
+                .unwrap_or(18.0),
+            font: stored(key::FONT).unwrap_or_default(),
+            font_file: stored(key::FONT_FILE)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from),
+            installed_font: String::new(),
+            system_fonts: None,
+            text_width: stored(key::TEXT_WIDTH)
+                .and_then(|s| s.parse().ok())
+                .filter(|width| TEXT_WIDTHS.contains(width))
+                .unwrap_or(75),
+            full_width: stored(key::FULL_WIDTH).is_some_and(|s| s == "true"),
+            line_numbers: stored(key::LINE_NUMBERS).is_some_and(|s| s == "true"),
+            wrap: stored(key::WRAP).is_none_or(|s| s == "true"),
+            zen: false,
+            notice: None,
+            appearance_open: false,
+            motion: stored(key::MOTION).map_or_else(Motion::default, |s| Motion::load(&s)),
+            motion_open: false,
+            font_filter: String::new(),
+
+            focus_editor: true,
+            scroll_to_end: false,
+            scroll_to_cursor: false,
+            glide: Glide::default(),
+            other_glide: Glide::default(),
+            cursor: Cursor::default(),
+            wheel_steps: false,
+
+            search: Search::default(),
+            search_open: false,
+            focus_search: false,
+            scroll_to_match: false,
+            copied_at: None,
+
+            recovery: None,
+            recovery_holds: Vec::new(),
+            recovery_written: None,
+        };
+        app.new_tab();
+        for file in files {
+            app.open_path(&file);
+        }
+        if let Some(dir) = recovery_dir {
+            match Recovery::start(dir) {
+                Ok((recovery, left_behind)) => {
+                    app.recovery = Some(recovery);
+                    app.bring_back(left_behind);
+                }
+                Err(e) => app.recovery_failed(&e),
+            }
+        }
+        app
+    }
+
+    /// Opens unsaved text from an app that did not close properly.
+    fn bring_back(&mut self, left_behind: Vec<LeftBehind>) {
+        let mut count = 0;
+        for unsaved in left_behind.iter().flat_map(|left| &left.unsaved) {
+            let id = self.take_id();
+            let doc = Document::recovered(id, self.next_untitled, unsaved.clone());
+            if !doc.is_dirty() {
+                continue; // It was saved after all.
+            }
+            if doc.path.is_none() {
+                self.next_untitled += 1;
+            }
+            self.add(doc);
+            count += 1;
+        }
+        // The old copies may only go once there is a new one.
+        if self.write_recovery() {
+            for left in left_behind {
+                left.remove();
+            }
+        }
+        if count > 0 {
+            self.dialog = Some(Dialog::Recovered(count));
+        }
+    }
+
+    fn write_recovery(&mut self) -> bool {
+        let Some(recovery) = &self.recovery else {
+            return false;
+        };
+        let dirty = || self.docs.iter().filter(|d| d.is_dirty());
+        let unsaved: Vec<_> = dirty().map(Document::to_unsaved).collect();
+        let holds = dirty().map(|d| (d.id, d.revision())).collect();
+        match recovery.write(&unsaved) {
+            Ok(()) => {
+                self.recovery_holds = holds;
+                true
+            }
+            Err(e) => {
+                self.recovery_failed(&e);
+                false
+            }
+        }
+    }
+
+    fn recovery_failed(&mut self, e: &std::io::Error) {
+        self.recovery = None;
+        self.dialog = Some(Dialog::Error(format!(
+            "Unsaved text can't be protected against a crash this time, so save often.\n{e}"
+        )));
+    }
+
+    /// Copies unsaved text to a safe place if it changed, but not too often.
+    fn update_recovery(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.recovery.is_none() {
+            return;
+        }
+        let dirty = self.docs.iter().filter(|d| d.is_dirty());
+        if dirty
+            .map(|d| (d.id, d.revision()))
+            .eq(self.recovery_holds.iter().copied())
+        {
+            return;
+        }
+        let wait = self.recovery_written.map_or(Duration::ZERO, |last| {
+            (last + RECOVERY_INTERVAL).saturating_duration_since(now)
+        });
+        if wait.is_zero() {
+            self.recovery_written = Some(now);
+            self.write_recovery();
+        } else {
+            ctx.request_repaint_after(wait);
+        }
+    }
+
+    fn take_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Makes a document the active one. If it is in the other pane, that pane becomes the
+    /// active one. If not, it takes the place of the document that was active.
+    fn select(&mut self, index: usize) {
+        if let Some(split) = &mut self.split
+            && split.other == self.docs[index].id
+        {
+            split.other = self.docs[self.active].id;
+            split.second = !split.second;
+            std::mem::swap(&mut self.glide, &mut self.other_glide);
+        }
+        self.active = index;
+        self.glide.stop();
+        self.focus_editor = true;
+    }
+
+    fn new_tab(&mut self) {
+        let id = self.take_id();
+        self.docs.push(Document::untitled(id, self.next_untitled));
+        self.next_untitled += 1;
+        self.select(self.docs.len() - 1);
+    }
+
+    /// Adds a tab, or uses the current one if it is still empty and unused.
+    fn add(&mut self, doc: Document) {
+        if self.docs[self.active].is_pristine() {
+            self.docs[self.active] = doc;
+            self.focus_editor = true;
+        } else {
+            self.docs.push(doc);
+            self.select(self.docs.len() - 1);
+        }
+    }
+
+    /// The tab that has this file open.
+    fn tab_of(&self, path: &Path) -> Option<usize> {
+        self.docs
+            .iter()
+            .position(|d| d.path.as_deref().is_some_and(|p| same_file(p, path)))
+    }
+
+    fn open_path(&mut self, path: &Path) {
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+        if let Some(i) = self.tab_of(&path) {
+            self.select(i);
+            return;
+        }
+        let id = self.take_id();
+        match Document::open(id, &path) {
+            Ok(doc) => self.add(doc),
+            Err(e) => {
+                self.dialog = Some(Dialog::Error(format!(
+                    "Could not open {}:\n{e}",
+                    path.display()
+                )));
+            }
+        }
+    }
+
+    /// Returns false if the document was not saved: cancelled, failed, or first has to ask.
+    /// `next` is what the caller does afterwards, in case the user says yes.
+    fn save(&mut self, index: usize, how: How, next: Next, frame: Option<&eframe::Frame>) -> bool {
+        let doc = &self.docs[index];
+        let path = match &doc.path {
+            Some(path) if how != How::ChoosePath => {
+                if how == How::Normal && doc.changed_on_disk() {
+                    self.dialog = Some(Dialog::Changed { id: doc.id, next });
+                    return false;
+                }
+                path.clone()
+            }
+            current => {
+                let mut dialog = file_dialog(frame).set_file_name(doc.name());
+                if let Some(dir) = current.as_deref().and_then(Path::parent) {
+                    dialog = dialog.set_directory(dir);
+                }
+                match dialog.save_file() {
+                    Some(path) => path,
+                    None => return false,
+                }
+            }
+        };
+        self.save_to(index, &path)
+    }
+
+    fn save_to(&mut self, index: usize, path: &Path) -> bool {
+        if self.tab_of(path).is_some_and(|i| i != index) {
+            self.dialog = Some(Dialog::Error(format!(
+                "{} is open in another tab. Close that tab first, or choose another name.",
+                path.display()
+            )));
+            return false;
+        }
+        if let Err(e) = self.docs[index].save_to(path) {
+            self.dialog = Some(Dialog::Error(format!(
+                "Could not save {}:\n{e}",
+                path.display()
+            )));
+            return false;
+        }
+        true
+    }
+
+    fn close_tab(&mut self, id: u64) {
+        let Some(index) = self.docs.iter().position(|d| d.id == id) else {
+            return;
+        };
+        let was_active = index == self.active;
+        self.docs.remove(index);
+        if self.docs.is_empty() {
+            self.split = None;
+            self.new_tab();
+            return;
+        }
+        if index < self.active {
+            self.active -= 1;
+        }
+        self.active = self.active.min(self.docs.len() - 1);
+        if let Some(split) = &mut self.split {
+            // Another document takes the place of the closed one, if there is one that is
+            // not on screen yet.
+            if was_active && self.docs[self.active].id == split.other {
+                match neighbour(&self.docs, self.active) {
+                    Some(next) => self.active = next,
+                    None => self.split = None,
+                }
+            } else if split.other == id {
+                match neighbour(&self.docs, self.active) {
+                    Some(next) => {
+                        split.other = self.docs[next].id;
+                        self.other_glide.stop();
+                    }
+                    None => self.split = None,
+                }
+            }
+        }
+        self.glide.stop();
+        self.focus_editor = true;
+    }
+
+    fn toggle_split(&mut self, direction: Direction) {
+        match &mut self.split {
+            Some(split) if split.direction == direction => self.split = None,
+            Some(split) => split.direction = direction,
+            None => {
+                let other = match neighbour(&self.docs, self.active) {
+                    Some(index) => self.docs[index].id,
+                    None => {
+                        let id = self.take_id();
+                        self.docs.push(Document::untitled(id, self.next_untitled));
+                        self.next_untitled += 1;
+                        id
+                    }
+                };
+                self.other_glide.stop();
+                self.split = Some(Split {
+                    direction,
+                    other,
+                    second: false,
+                    ratio: 0.5,
+                });
+            }
+        }
+        self.focus_editor = true;
+    }
+
+    /// Where the document of the other pane is, if there are two panes.
+    fn other_index(&self) -> Option<usize> {
+        let other = self.split?.other;
+        self.docs.iter().position(|d| d.id == other)
+    }
+
+    fn run(
+        &mut self,
+        command: Command,
+        ctx: &egui::Context,
+        now: Instant,
+        frame: Option<&eframe::Frame>,
+    ) {
+        let count = self.docs.len();
+        match command {
+            Command::New => self.new_tab(),
+            Command::Open => {
+                for path in file_dialog(frame).pick_files().unwrap_or_default() {
+                    self.open_path(&path);
+                }
+            }
+            Command::Save => {
+                self.save(self.active, How::Normal, Next::Stay, frame);
+            }
+            Command::SaveAs => {
+                self.save(self.active, How::ChoosePath, Next::Stay, frame);
+            }
+            Command::CloseTab(id) => {
+                if self.docs.iter().any(|d| d.id == id && d.is_dirty()) {
+                    self.dialog = Some(Dialog::CloseTab(id));
+                } else {
+                    self.close_tab(id);
+                }
+            }
+            Command::NextTab => self.select((self.active + 1) % count),
+            Command::PreviousTab => self.select((self.active + count - 1) % count),
+            Command::ToggleTimer => {
+                if !self.timer.is_running() && !self.timer.is_paused() {
+                    self.written = 0;
+                }
+                self.timer.toggle(now);
+            }
+            Command::ResetTimer => {
+                self.written = 0;
+                self.timer.reset();
+            }
+            Command::StartPomodoro => {
+                self.written = 0;
+                self.timer.start_pomodoro(now);
+                self.pomodoro_doc = self.docs[self.active].id;
+                self.focus_editor = true;
+            }
+            Command::LogTime => self.log_time(ctx, now),
+            Command::ToggleFullscreen => {
+                let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
+                ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
+            }
+            Command::ToggleZen => {
+                self.zen = !self.zen;
+                self.notice = self.zen.then_some(("Press F12 or Esc to leave", now));
+                self.focus_editor = true;
+            }
+            Command::ToggleLineNumbers => self.line_numbers = !self.line_numbers,
+            Command::ToggleWrap => {
+                self.wrap = !self.wrap;
+                self.scroll_to_cursor = true;
+            }
+            Command::ToggleSplit(direction) => self.toggle_split(direction),
+            Command::OtherPane => {
+                if let Some(index) = self.other_index() {
+                    self.select(index);
+                }
+            }
+            Command::OpenSearch => self.open_search(ctx),
+            Command::CloseSearch => {
+                self.search_open = false;
+                self.focus_editor = true;
+            }
+            Command::FindNext | Command::FindPrevious => {
+                if self.search_open {
+                    self.find(ctx, command == Command::FindNext);
+                } else {
+                    self.open_search(ctx);
+                }
+            }
+            Command::CopyMatches => {
+                let text = self.search.matched_text(&self.docs[self.active].text);
+                if !text.is_empty() {
+                    ctx.copy_text(text);
+                    self.copied_at = Some(now);
+                }
+            }
+            Command::Replace => self.replace(ctx),
+            Command::ReplaceAll => {
+                let doc = &mut self.docs[self.active];
+                if let Some(text) = self.search.replace_all(&doc.text) {
+                    edit(ctx, doc, |doc, cursor| {
+                        doc.text = text;
+                        cursor
+                    });
+                }
+            }
+        }
+    }
+
+    /// Writes the timer's time on a new line at the end of the text.
+    fn log_time(&mut self, ctx: &egui::Context, now: Instant) {
+        let line = format!("[{}]", self.timer.display(now));
+        edit(ctx, &mut self.docs[self.active], |doc, cursor| {
+            let was_at_end = cursor.primary == cursor_at(&doc.text, doc.text.len());
+            doc.append_line(&line);
+            // Keep writing below the new line, but don't move someone editing further up.
+            if was_at_end {
+                self.scroll_to_end = true;
+                CCursorRange::one(cursor_at(&doc.text, doc.text.len()))
+            } else {
+                cursor
+            }
+        });
+        self.focus_editor = true;
+    }
+
+    /// Marks a finished pomodoro in the document it was started in.
+    fn add_tomato(&mut self, ctx: &egui::Context) {
+        let doc = self.docs.iter().position(|d| d.id == self.pomodoro_doc);
+        let doc = &mut self.docs[doc.unwrap_or(self.active)];
+        // The cursor stays, as this can happen in the middle of a word.
+        edit(ctx, doc, |doc, cursor| {
+            doc.append_tomato();
+            cursor
+        });
+    }
+
+    /// Byte range of the text selected in the editor. Empty if nothing is.
+    fn selection(&self, ctx: &egui::Context) -> Option<std::ops::Range<usize>> {
+        let doc = &self.docs[self.active];
+        let range = TextEditState::load(ctx, editor_id(doc))?
+            .cursor
+            .char_range()?;
+        let [start, end] = range.sorted_cursors().map(|c| byte_offset(&doc.text, c));
+        Some(start..end)
+    }
+
+    fn selected_words(&self, ctx: &egui::Context) -> usize {
+        self.selection(ctx)
+            .map_or(0, |range| count_words(&self.docs[self.active].text[range]))
+    }
+
+    /// Words per minute since the timer started, once there is something to measure.
+    fn speed(&self, now: Instant) -> Option<u64> {
+        let elapsed = self.timer.elapsed(now);
+        (elapsed >= SPEED_AFTER).then(|| {
+            let words = self.written.max(0) as f64;
+            (words * 60.0 / elapsed.as_secs_f64()).round() as u64
+        })
+    }
+
+    /// Opens the search bar, looking for the selected text if there is any.
+    fn open_search(&mut self, ctx: &egui::Context) {
+        let editing = ctx.memory(|m| m.has_focus(editor_id(&self.docs[self.active])));
+        if (editing || !self.search_open)
+            && let Some(range) = self.selection(ctx)
+        {
+            let text = &self.docs[self.active].text;
+            let selected = &text[range.clone()];
+            if !selected.is_empty() && !selected.contains('\n') {
+                selected.clone_into(&mut self.search.query);
+            }
+            self.search.refresh(text);
+            self.search.set_anchor(range.start);
+        }
+        self.search_open = true;
+        self.focus_search = true;
+        self.scroll_to_match = true;
+    }
+
+    fn find(&mut self, ctx: &egui::Context, forward: bool) {
+        self.search.refresh(&self.docs[self.active].text);
+        self.search.step(forward);
+        self.select_match(ctx);
+    }
+
+    /// Selects the current match, so closing the search bar leaves the cursor there.
+    fn select_match(&mut self, ctx: &egui::Context) {
+        let doc = &self.docs[self.active];
+        let id = editor_id(doc);
+        if let Some(found) = self.search.current_match() {
+            let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+            state.cursor.set_char_range(Some(CCursorRange::two(
+                cursor_at(&doc.text, found.start),
+                cursor_at(&doc.text, found.end),
+            )));
+            state.store(ctx, id);
+            self.scroll_to_match = true;
+        }
+    }
+
+    /// Replaces the current match and moves on to the next.
+    fn replace(&mut self, ctx: &egui::Context) {
+        let doc = &mut self.docs[self.active];
+        let Some((text, end)) = self.search.replace_current(&doc.text) else {
+            return;
+        };
+        edit(ctx, doc, |doc, _| {
+            doc.text = text;
+            CCursorRange::one(cursor_at(&doc.text, end))
+        });
+        self.search.refresh(&doc.text);
+        self.search.set_anchor(end);
+        self.select_match(ctx);
+    }
+
+    fn answer(
+        &mut self,
+        dialog: Dialog,
+        answer: Answer,
+        ctx: &egui::Context,
+        frame: Option<&eframe::Frame>,
+    ) {
+        self.dialog = None;
+        self.focus_editor = true;
+        if answer == Answer::Cancel {
+            return;
+        }
+        let index_of = |app: &Self, id| app.docs.iter().position(|d| d.id == id);
+        match dialog {
+            Dialog::Error(_) | Dialog::Recovered(_) => {}
+            Dialog::CloseTab(id) => {
+                let done = answer == Answer::Discard
+                    || index_of(self, id)
+                        .is_some_and(|i| self.save(i, How::Normal, Next::CloseTab, frame));
+                if done {
+                    self.close_tab(id);
+                }
+            }
+            Dialog::Changed { id, next } => {
+                let how = if answer == Answer::SaveAs {
+                    How::ChoosePath
+                } else {
+                    How::Overwrite
+                };
+                if index_of(self, id).is_some_and(|i| self.save(i, how, next, frame)) {
+                    match next {
+                        Next::Stay => {}
+                        Next::CloseTab => self.close_tab(id),
+                        // Goes on with the other documents.
+                        Next::Quit => self.answer(Dialog::Quit, Answer::Save, ctx, frame),
+                    }
+                }
+            }
+            Dialog::Quit => {
+                let done = answer == Answer::Discard
+                    || (0..self.docs.len()).all(|i| {
+                        !self.docs[i].is_dirty() || self.save(i, How::Normal, Next::Quit, frame)
+                    });
+                if done {
+                    self.quitting = true;
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                }
+            }
+        }
+    }
+
+    /// Runs even when the window is minimized.
+    fn update(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.applied_theme != Some(self.theme) {
+            if self.applied_theme.is_none() {
+                fonts::install_base(ctx);
+            }
+            self.theme.apply(ctx);
+            self.applied_theme = Some(self.theme);
+        }
+        if self.timer.tick(now) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
+                egui::UserAttentionType::Critical,
+            ));
+            if self.timer.is_pomodoro() {
+                self.add_tomato(ctx);
+            }
+            if self.zen {
+                // The timer is hidden.
+                self.notice = Some(("Time's up!", now));
+            }
+            if self.sound {
+                sys::beep();
+            }
+        }
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.quitting
+            && self.docs.iter().any(Document::is_dirty)
+        {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.dialog = Some(Dialog::Quit);
+        }
+
+        let title = format!("{} - Tempo Write", tab_label(&self.docs[self.active]));
+        if title != self.title {
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+
+        // Wake up often enough for the timer, or else once a minute for the clock.
+        ctx.request_repaint_after(if self.timer.is_running() {
+            Duration::from_millis(200)
+        } else {
+            Duration::from_secs(u64::from(60 - chrono::Local::now().second().min(59)))
+        });
+        self.update_recovery(ctx, now);
+    }
+
+    /// The chosen font, or the default one if it is not available.
+    fn editor_font(&mut self, ctx: &egui::Context) -> FontId {
+        if self.font != self.installed_font {
+            if self.font.is_empty() {
+                fonts::install_base(ctx);
+                self.font_file = None;
+            } else {
+                let known = self.font_file.take();
+                self.font_file = known
+                    .and_then(|file| SystemFonts::load_file(&file).install(ctx, &self.font))
+                    .or_else(|| {
+                        self.system_fonts
+                            .get_or_insert_with(SystemFonts::load)
+                            .install(ctx, &self.font)
+                    });
+                if self.font_file.is_none() {
+                    self.font.clear();
+                }
+            }
+            self.installed_font.clone_from(&self.font);
+            ctx.request_repaint();
+        }
+        fonts::editor(ctx, &self.font, self.font_size.round())
+    }
+}
+
+impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        let font_file = self.font_file.as_deref().and_then(Path::to_str);
+        storage.set_string(key::FONT, self.font.clone());
+        storage.set_string(key::FONT_FILE, font_file.unwrap_or_default().to_owned());
+        storage.set_string(key::FONT_SIZE, self.font_size.to_string());
+        storage.set_string(key::THEME, self.theme.name().to_owned());
+        storage.set_string(key::TEXT_WIDTH, self.text_width.to_string());
+        storage.set_string(key::FULL_WIDTH, self.full_width.to_string());
+        storage.set_string(key::LINE_NUMBERS, self.line_numbers.to_string());
+        storage.set_string(key::WRAP, self.wrap.to_string());
+        storage.set_string(key::MOTION, self.motion.save());
+        storage.set_string(key::GOAL, self.goal.to_string());
+        storage.set_string(key::SOUND, self.sound.to_string());
+    }
+
+    /// Only our own settings and the window position are kept between runs.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(recovery) = self.recovery.take() {
+            recovery.finish();
+        }
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update(ctx, Instant::now());
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.show(ui, Instant::now(), Some(frame));
+    }
+}
+
+/// Changes a document from outside the editor, as an undo step of its own.
+/// `change` gets the cursor and returns where it should go.
+fn edit(
+    ctx: &egui::Context,
+    doc: &mut Document,
+    change: impl FnOnce(&mut Document, CCursorRange) -> CCursorRange,
+) {
+    let id = editor_id(doc);
+    let mut state = TextEditState::load(ctx, id).unwrap_or_default();
+    let cursor = state
+        .cursor
+        .char_range()
+        .unwrap_or_else(|| CCursorRange::one(cursor_at(&doc.text, doc.text.len())));
+    let mut undoer = state.undoer();
+    undoer.add_undo(&(cursor, doc.text.clone()));
+    let cursor = change(doc, cursor);
+    doc.text_changed();
+    undoer.add_undo(&(cursor, doc.text.clone()));
+    state.set_undoer(undoer);
+    state.cursor.set_char_range(Some(cursor));
+    state.store(ctx, id);
+}
+
+/// Prepares the editor of a new tab. By default, egui starts at the end of the text, and undoes
+/// up to 30 seconds of steady typing at once. This makes it the start, and a few words.
+fn prepare_editor(ctx: &egui::Context, id: Id) {
+    if TextEditState::load(ctx, id).is_none() {
+        let mut state = TextEditState::default();
+        state.set_undoer(Undoer::with_settings(Settings {
+            max_undos: 300,
+            stable_time: 0.5,
+            auto_save_interval: 2.0,
+        }));
+        let start = CCursorRange::one(CCursor::default());
+        state.cursor.set_char_range(Some(start));
+        state.store(ctx, id);
+    }
+}
+
+/// egui counts characters, but strings are indexed by bytes.
+fn cursor_at(text: &str, byte: usize) -> CCursor {
+    CCursor::new(text[..byte].chars().count())
+}
+
+fn byte_offset(text: &str, cursor: CCursor) -> usize {
+    text.char_indices()
+        .nth(cursor.index.0)
+        .map_or(text.len(), |(byte, _)| byte)
+}
+
+/// The next tab, or else the previous one.
+fn neighbour(docs: &[Document], index: usize) -> Option<usize> {
+    if index + 1 < docs.len() {
+        Some(index + 1)
+    } else {
+        index.checked_sub(1)
+    }
+}
+
+fn editor_id(doc: &Document) -> Id {
+    Id::unique(("editor", doc.id))
+}
+
+fn tab_label(doc: &Document) -> String {
+    format!("{}{}", doc.name(), if doc.is_dirty() { "*" } else { "" })
+}
+
+fn file_dialog(frame: Option<&eframe::Frame>) -> rfd::FileDialog {
+    let dialog = rfd::FileDialog::new()
+        .add_filter("Text files", &["md", "txt"])
+        .add_filter("All files", &["*"]);
+    match frame {
+        Some(frame) => dialog.set_parent(frame),
+        None => dialog,
+    }
+}

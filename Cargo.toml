@@ -1,0 +1,33 @@
+[package]
+name = "tempo-write"
+version = "0.8.0"
+edition = "2024"
+
+[[bin]]
+name = "TempoWriter"
+path = "src/main.rs"
+
+[dependencies]
+chrono = "0.4.46"
+# OpenGL ("glow") starts faster and needs half the memory of the default ("wgpu").
+# Keep "clipboard" (copying to other programs) and "system_fonts" (Bangla and other scripts).
+eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence", "system_fonts"] }
+fontdb = "0.24.0"
+regex = "1.13.2"
+rfd = "0.18.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+egui_kittest = "0.38.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true
+
+[build-dependencies]
+winresource = "0.1.34"
+
+[target."cfg(windows)".dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_System_Diagnostics_Debug", "Win32_UI_WindowsAndMessaging"] }

@@ -1,0 +1,1571 @@
+//! Everything on screen.
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align, Align2, CentralPanel, Checkbox, Color32, DragValue, FontId, Frame, Id, Key,
+    KeyboardShortcut, Label, Layout, Margin, Modifiers, Panel, Popup, PopupCloseBehavior, Rect,
+    RichText, Role, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextBuffer, TextEdit, Ui,
+    WidgetInfo,
+    emath::Rangef,
+    epaint::text::PlacedRow,
+    style::StyleModifier,
+    text::{CCursor, CCursorRange, LayoutJob, TextFormat},
+    vec2,
+};
+
+use super::{
+    Answer, App, Command, Dialog, Direction, FONT_SIZES, MAX_GOAL, SHORTCUTS, Split, TEXT_WIDTHS,
+    cursor_at, editor_id, prepare_editor, tab_label,
+};
+use crate::{
+    cursor,
+    fonts::{self, SystemFonts},
+    motion::Motion,
+    search::{self, Search},
+    theme::{Palette, Theme, paint_gradient},
+    timer::{MAX_TARGET, Mode, format_length, parse_length},
+    title_bar,
+    widgets::{UiButton, card, choice, icon, menu_item, tomato_button},
+};
+
+/// Space around the floating bars.
+const EDGE: i8 = 12;
+/// Space between the text and the edge of its sheet.
+const PAPER_PADDING: f32 = 32.0;
+/// Space between line numbers and the text.
+const GUTTER_GAP: f32 = 18.0;
+
+impl App {
+    pub(super) fn show(&mut self, ui: &mut Ui, now: Instant, frame: Option<&eframe::Frame>) {
+        let p = &self.theme.palette();
+        let mut commands = Vec::new();
+        if self.dialog.is_none() {
+            ui.ctx().input_mut(|i| {
+                for (modifiers, key, command) in SHORTCUTS {
+                    if modifiers.alt {
+                        drop_typed_letter(&mut i.events, modifiers, key);
+                    }
+                    if i.consume_shortcut(&KeyboardShortcut::new(modifiers, key)) {
+                        commands.push(command);
+                    }
+                }
+                if i.consume_key(Modifiers::COMMAND, Key::W) {
+                    commands.push(Command::CloseTab(self.docs[self.active].id));
+                }
+            });
+            // Esc first closes an open menu.
+            if (self.search_open || self.zen)
+                && !Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                commands.push(if self.search_open {
+                    Command::CloseSearch
+                } else {
+                    Command::ToggleZen
+                });
+            }
+        }
+
+        self.theme.paint_background(ui, ui.max_rect());
+        let has_title = !title_bar::is_fullscreen(ui);
+        if has_title && !self.zen {
+            Panel::top("title")
+                .frame(Frame::NONE)
+                .exact_size(title_bar::HEIGHT)
+                .show_separator_line(false)
+                .show(ui, |ui| self.title_bar(ui));
+        }
+        if self.search_open {
+            Panel::top("search")
+                .frame(card(p).outer_margin(Margin {
+                    left: EDGE,
+                    right: EDGE,
+                    top: 0,
+                    bottom: 4,
+                }))
+                .show_separator_line(false)
+                .show(ui, |ui| self.search_bar(ui, p, &mut commands));
+        }
+        if !self.zen {
+            Panel::bottom("bottom")
+                .frame(bottom_frame(p))
+                .show_separator_line(false)
+                .show(ui, |ui| self.bottom_bar(ui, p, now, &mut commands));
+        }
+        CentralPanel::no_frame().show(ui, |ui| self.panes(ui, p));
+        if self.zen {
+            self.zen_bars(ui, p, now, has_title, &mut commands);
+        }
+        self.show_notice(ui, p, now);
+        title_bar::resize_edges(ui);
+
+        self.appearance_window(ui.ctx(), p);
+        self.motion_window(ui.ctx(), p);
+        for command in commands {
+            self.run(command, ui.ctx(), now, frame);
+        }
+        if let Some(dialog) = self.dialog.clone()
+            && let Some(answer) = self.show_dialog(ui.ctx(), p, &dialog)
+        {
+            self.answer(dialog, answer, ui.ctx(), frame);
+        }
+    }
+
+    fn title_bar(&mut self, ui: &mut Ui) {
+        if title_bar::show(ui, &self.title, self.theme.name()) {
+            self.theme = self.theme.next();
+        }
+    }
+
+    fn bottom_bar(&mut self, ui: &mut Ui, p: &Palette, now: Instant, commands: &mut Vec<Command>) {
+        self.status_bar(ui, p, now, commands);
+        self.tab_bar(ui, p, commands);
+    }
+
+    /// In zen mode, the bars slide over the text while the mouse is at their edge.
+    fn zen_bars(
+        &mut self,
+        ui: &mut Ui,
+        p: &Palette,
+        now: Instant,
+        has_title: bool,
+        commands: &mut Vec<Command>,
+    ) {
+        const BOTTOM_HEIGHT: f32 = 100.0;
+        /// The mouse has to come this close.
+        const NEAR: f32 = 12.0;
+        let window = ui.max_rect();
+        let mouse = ui.input(|i| i.pointer.hover_pos());
+        let menu_open = Popup::is_any_open(ui.ctx());
+        // How much of a bar is visible, from 0 to 1. Once open, it stays until the mouse
+        // leaves the whole bar, or while its menus are open.
+        let visible = |ui: &Ui, name: &str, height: f32, distance: Option<f32>| {
+            let id = Id::unique(("zen", name));
+            let was_open = ui.data(|d| d.get_temp(id).unwrap_or(false));
+            let reach = if was_open { height } else { NEAR };
+            let open = distance.is_some_and(|d| d <= reach) || (was_open && menu_open);
+            ui.data_mut(|d| d.insert_temp(id, open));
+            ui.ctx().animate_bool_with_time(id, open, 0.15)
+        };
+
+        let distance = mouse.map(|m| m.y - window.top());
+        let part = visible(ui, "top", title_bar::HEIGHT, distance);
+        if has_title && part > 0.0 {
+            let mut bar = window;
+            bar.set_height(title_bar::HEIGHT);
+            let bar = bar.translate(vec2(0.0, (part - 1.0) * title_bar::HEIGHT));
+            ui.painter().rect_filled(bar, 0.0, p.popup);
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+                self.title_bar(ui);
+            });
+        }
+
+        let distance = mouse.map(|m| window.bottom() - m.y);
+        let part = visible(ui, "bottom", BOTTOM_HEIGHT, distance);
+        if part > 0.0 {
+            let mut bar = window;
+            bar.set_top(window.bottom() - BOTTOM_HEIGHT);
+            let bar = bar.translate(vec2(0.0, (1.0 - part) * BOTTOM_HEIGHT));
+            // Keeps clicks between the buttons away from the text below.
+            ui.interact(bar, Id::unique("zen bottom"), Sense::click_and_drag());
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
+                bottom_frame(p)
+                    .fill(p.popup)
+                    .show(ui, |ui| self.bottom_bar(ui, p, now, commands));
+            });
+        }
+    }
+
+    fn show_notice(&mut self, ui: &Ui, p: &Palette, now: Instant) {
+        const SHOW_FOR: f32 = 3.5;
+        const FADE: f32 = 0.5;
+        let Some((text, since)) = self.notice else {
+            return;
+        };
+        let left = SHOW_FOR - now.saturating_duration_since(since).as_secs_f32();
+        if left <= 0.0 {
+            self.notice = None;
+            return;
+        }
+        let strength = (left / FADE).min(1.0);
+        let font = fonts::semibold(ui.ctx(), 15.0);
+        let text = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
+        let center = ui.max_rect().center_top() + vec2(0.0, 72.0);
+        let back = Rect::from_center_size(center, text.size() + vec2(36.0, 20.0));
+        let painter = ui.painter();
+        painter.rect_filled(back, 12.0, p.popup.gamma_multiply(strength));
+        let at = center - text.size() / 2.0;
+        painter.galley_with_override_text_color(at, text, p.text.gamma_multiply(strength));
+        if left > FADE {
+            ui.ctx()
+                .request_repaint_after(Duration::from_secs_f32(left - FADE));
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// One document, or two if the view is split. Zen mode only shows the active one.
+    fn panes(&mut self, ui: &mut Ui, p: &Palette) {
+        let (Some(split), Some(other), false) = (self.split, self.other_index(), self.zen) else {
+            self.editor(ui, p, self.active);
+            return;
+        };
+        let rect = ui.max_rect();
+        let (first, second) = split.areas(rect);
+        let (active_area, other_area) = if split.second {
+            (second, first)
+        } else {
+            (first, second)
+        };
+        for (area, index) in [(active_area, self.active), (other_area, other)] {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
+                self.editor(ui, p, index);
+            });
+        }
+        self.divider(ui, p, rect, split);
+
+        // Clicking anywhere in the other pane, or moving to it with a screen reader.
+        let id = editor_id(&self.docs[other]);
+        let pressed = ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(other_area);
+        if self.dialog.is_none() && (pressed || ui.memory(|m| m.has_focus(id))) {
+            self.select(other);
+            ui.ctx().request_repaint();
+        }
+    }
+
+    /// The line between two panes. Drag it to resize them, or double-click to make them equal.
+    fn divider(&mut self, ui: &Ui, p: &Palette, rect: Rect, split: Split) {
+        let (first, second) = split.areas(rect);
+        let gap = Rect::from_min_max(first.min, second.max).intersect(match split.direction {
+            Direction::SideBySide => Rect::everything_right_of(first.right()),
+            Direction::Stacked => Rect::everything_below(first.bottom()),
+        });
+        let (gap, cursor) = match split.direction {
+            Direction::SideBySide => (
+                gap.with_max_x(second.left()),
+                egui::CursorIcon::ResizeHorizontal,
+            ),
+            Direction::Stacked => (
+                gap.with_max_y(second.top()),
+                egui::CursorIcon::ResizeVertical,
+            ),
+        };
+        let id = Id::unique("divider");
+        let response = ui
+            .interact(gap, id, Sense::click_and_drag())
+            .on_hover_and_drag_cursor(cursor);
+        response.widget_info(|| WidgetInfo::labeled(Role::Splitter, true, "Resize panes"));
+        if let Some(split) = &mut self.split {
+            if response.double_clicked() {
+                split.ratio = 0.5;
+            } else if response.dragged()
+                && let Some(mouse) = response.interact_pointer_pos()
+            {
+                split.ratio = match split.direction {
+                    Direction::SideBySide => (mouse.x - rect.left()) / rect.width(),
+                    Direction::Stacked => (mouse.y - rect.top()) / rect.height(),
+                };
+            }
+        }
+        let stroke = if response.hovered() || response.dragged() {
+            Stroke::new(3.0, p.accent)
+        } else {
+            Stroke::new(1.0, p.border)
+        };
+        let edge = f32::from(EDGE);
+        match split.direction {
+            Direction::SideBySide => {
+                let line = gap.y_range().shrink(edge);
+                ui.painter().vline(gap.center().x, line, stroke);
+            }
+            Direction::Stacked => {
+                let line = gap.x_range().shrink(edge);
+                ui.painter().hline(line, gap.center().y, stroke);
+            }
+        }
+    }
+
+    /// Starts a soft movement for each step of the mouse wheel.
+    fn read_wheel(&mut self, ui: &Ui, row_height: f32, active: bool) {
+        let step = self.motion.lines * row_height;
+        let glide = if active {
+            &mut self.glide
+        } else {
+            &mut self.other_glide
+        };
+        ui.input_mut(|i| {
+            for event in &i.raw.events {
+                let egui::Event::MouseWheel {
+                    unit,
+                    delta,
+                    modifiers,
+                    ..
+                } = event
+                else {
+                    continue;
+                };
+                // Touchpads send many small parts of a step, and are smooth already.
+                self.wheel_steps = *unit == egui::MouseWheelUnit::Line && delta.y.abs() >= 1.0;
+                // With Ctrl or Shift, the wheel does something else.
+                if self.wheel_steps && !modifiers.command && !modifiers.shift {
+                    glide.add(delta.y * step, i.time, self.motion);
+                }
+            }
+            if self.wheel_steps {
+                // Instead of the library's own movement.
+                i.smooth_scroll_delta.y = 0.0;
+            }
+        });
+    }
+
+    /// Width of the text column in points.
+    fn column_width(&self, ui: &Ui, font: &FontId, available: f32) -> f32 {
+        if self.full_width || !self.wrap {
+            return available;
+        }
+        /// Typical text, for the average width of a character.
+        const SAMPLE: &str = "The quick brown fox jumps over the lazy dog, and then sleeps.";
+        let sample = ui
+            .painter()
+            .layout_no_wrap(SAMPLE.to_owned(), font.clone(), Color32::BLACK);
+        let character = sample.size().x / SAMPLE.len() as f32;
+        (character * self.text_width as f32).min(available)
+    }
+
+    /// The text of one document. Only the active one reacts to commands and is searched.
+    fn editor(&mut self, ui: &mut Ui, p: &Palette, index: usize) {
+        let rect = ui.max_rect();
+        let active = index == self.active;
+        let split = self.split.filter(|_| !self.zen);
+        if ui.rect_contains_pointer(rect) {
+            // Ctrl+scroll. Softened, so one notch is a small step.
+            let zoom = ui.input(|i| i.zoom_delta()).powf(0.4);
+            self.font_size = (self.font_size * zoom).clamp(*FONT_SIZES.start(), *FONT_SIZES.end());
+        }
+
+        let has_dialog = self.dialog.is_some();
+        let font = self.editor_font(ui.ctx());
+        let row_height = ui.fonts_mut(|f| f.row_height(&font));
+        let number_font = FontId::new(font.size * 0.75, font.family.clone());
+        let gutter = if self.line_numbers {
+            let lines = self.docs[index].text.matches('\n').count() + 1;
+            // At least three digits, so the text doesn't move all the time.
+            let widest = "0".repeat(lines.to_string().len().max(3));
+            let size = ui
+                .painter()
+                .layout_no_wrap(widest, number_font.clone(), p.muted);
+            size.size().x + GUTTER_GAP
+        } else {
+            0.0
+        };
+        let margin = f32::from(EDGE) + PAPER_PADDING;
+        let width = self.column_width(ui, &font, rect.width() - 2.0 * margin - gutter);
+        let side = (rect.width() - width - gutter) / 2.0;
+        let text_left = rect.left() + side + gutter;
+
+        let over_editor = ui.rect_contains_pointer(rect);
+        if over_editor {
+            self.read_wheel(ui, row_height, active);
+        }
+        // Finishes even if the mouse has left.
+        let glide = if active {
+            &mut self.glide
+        } else {
+            &mut self.other_glide
+        };
+        let mut scroll = glide.advance(ui.input(|i| i.time));
+        if glide.is_active() {
+            ui.ctx().request_repaint();
+        }
+
+        // In zen mode, the sheet fills the window, so there is no edge to look at.
+        let (paper, radius) = if self.zen {
+            (rect, 0.0)
+        } else {
+            let paper_width = if split.is_some_and(|s| s.direction == Direction::SideBySide) {
+                // The whole pane, so there is the same space on both sides of the divider.
+                rect.width() - 2.0 * f32::from(EDGE)
+            } else {
+                gutter + width + 2.0 * PAPER_PADDING
+            };
+            let size = vec2(paper_width, rect.height() - 8.0);
+            (Rect::from_center_size(rect.center(), size), 14.0)
+        };
+        if let Some(color) = p.paper {
+            ui.painter().rect_filled(paper, radius, color);
+        }
+
+        let doc = &mut self.docs[index];
+        if split.is_some() {
+            // Which document this is, with a dot if it is the active one.
+            let color = if active { p.text } else { p.muted };
+            let at = egui::pos2(rect.left() + side, paper.top() + 16.0);
+            let painter = ui.painter().with_clip_rect(paper);
+            let font = FontId::proportional(12.5);
+            painter.text(at, Align2::LEFT_CENTER, tab_label(doc), font, color);
+            if active {
+                painter.circle_filled(at - vec2(11.0, 0.0), 3.0, p.accent);
+            }
+        }
+        let id = editor_id(doc);
+        prepare_editor(ui.ctx(), id);
+        // The text box doesn't know these keys.
+        let page = if !active || has_dialog || !ui.memory(|m| m.has_focus(id)) {
+            None
+        } else {
+            ui.input_mut(|i| {
+                let mut key = |modifiers, key| i.consume_key(modifiers, key);
+                let shift = Modifiers::SHIFT;
+                // Direction, and whether to select.
+                [
+                    (shift, Key::PageUp, -1.0),
+                    (shift, Key::PageDown, 1.0),
+                    (Modifiers::NONE, Key::PageUp, -1.0),
+                    (Modifiers::NONE, Key::PageDown, 1.0),
+                ]
+                .into_iter()
+                .find(|(modifiers, k, _)| key(*modifiers, *k))
+                .map(|(modifiers, _, direction)| (direction, modifiers == shift))
+            })
+        };
+        let search_open = self.search_open && active;
+        let wrap = self.wrap;
+        // Space above and below the text. In zen mode it scrolls along, so that lines leave
+        // at the window's edge instead of being cut off before it.
+        let (whole, padding) = if self.zen {
+            (rect, 40.0)
+        } else {
+            let mut whole = rect.shrink2(vec2(0.0, 24.0));
+            if split.is_some() {
+                whole.min.y += 12.0; // Room for the name.
+            }
+            (whole, 0.0)
+        };
+        let mut area = whole;
+        let mut side = side + gutter;
+        if !wrap {
+            // The text moves sideways, so it must stay clear of the line numbers.
+            area.set_left(text_left);
+            // Leaves some space between the text and the scroll bars.
+            area.set_right(text_left + width + PAPER_PADDING - 8.0);
+            area.set_bottom((whole.bottom() + 14.0).min(rect.bottom()));
+            side = 0.0;
+        }
+        if over_editor && !ui.rect_contains_pointer(area) {
+            // A touchpad next to the text. Inside, the scroll area does this itself.
+            scroll += ui.input(|i| i.smooth_scroll_delta.y);
+        }
+        // The same name in every pane, so the text stays where it is scrolled to when it moves
+        // to another one.
+        let pane = egui::UiBuilder::new()
+            .max_rect(area)
+            .scope_id(Id::unique(("pane", doc.id)));
+        let output = ui.scope_builder(pane, |ui| {
+            ScrollArea::new([!wrap, true])
+                .id_salt(id)
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    if scroll != 0.0 {
+                        let now = egui::style::ScrollAnimation::none();
+                        ui.scroll_with_delta_animation(vec2(0.0, scroll), now);
+                    }
+                    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                    ui.add_space(padding);
+                    let output = ui.horizontal_top(|ui| {
+                        ui.add_space(side);
+                        let search = &mut self.search;
+                        let layout_font = font.clone();
+                        // Also called right after each edit, so it has to search the text it
+                        // is given.
+                        let mut layouter = |ui: &Ui, buffer: &dyn TextBuffer, wrap_width: f32| {
+                            let text = buffer.as_str();
+                            let mut job = if search_open {
+                                search.refresh(text);
+                                highlight(text, search, &layout_font, p)
+                            } else {
+                                let (text, font) = (text.to_owned(), layout_font.clone());
+                                LayoutJob::simple(text, font, p.text, 0.0)
+                            };
+                            job.wrap.max_width = if wrap { wrap_width } else { f32::INFINITY };
+                            ui.fonts_mut(|f| f.layout_job(job))
+                        };
+                        // We draw our own cursor.
+                        ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
+                        let mut output = TextEdit::multiline(&mut doc.text)
+                            .id(id)
+                            .font(font)
+                            .text_color(p.text)
+                            .frame(Frame::NONE)
+                            .margin(Margin::ZERO)
+                            .desired_width(width)
+                            .min_size(vec2(width, area.height() - 2.0 * padding))
+                            .lock_focus(true)
+                            .interactive(!has_dialog)
+                            .layouter(&mut layouter)
+                            .show(ui);
+                        ui.ctx()
+                            .accesskit_node_builder(id, |node| node.set_label("Text editor"));
+                        if output.response.changed() {
+                            let before = doc.words() as i64;
+                            doc.text_changed();
+                            if self.timer.is_running() {
+                                self.written += doc.words() as i64 - before;
+                            }
+                        }
+                        let to_screen = output.galley_pos.to_vec2();
+                        if active
+                            && std::mem::take(&mut self.scroll_to_match)
+                            && search_open
+                            && let Some(found) = self.search.current_match()
+                        {
+                            let start = cursor_at(&doc.text, found.start);
+                            let rect = output.galley.pos_from_cursor(start);
+                            ui.scroll_to_rect(rect.translate(to_screen), Some(Align::Center));
+                        }
+                        if active && std::mem::take(&mut self.scroll_to_end) {
+                            let end = output.galley.pos_from_cursor(output.galley.end());
+                            ui.scroll_to_rect(end.translate(to_screen), None);
+                        }
+                        if let Some((direction, select)) = page
+                            && let Some(range) = output.cursor_range
+                        {
+                            let galley = &output.galley;
+                            let cursor = galley.pos_from_cursor(range.primary);
+                            let view = ui.clip_rect();
+                            // One line stays in view, to find the place again.
+                            let rows = (view.height() / row_height).floor() - 1.0;
+                            let distance = direction * rows.max(1.0) * row_height;
+                            let x = range.h_pos.unwrap_or(cursor.center().x);
+                            let to = galley.cursor_from_pos(vec2(x, cursor.center().y + distance));
+                            let mut range = CCursorRange::one(to);
+                            if select {
+                                range.secondary = output.cursor_range.map_or(to, |r| r.secondary);
+                            }
+                            // Keeps the column on the way through shorter lines.
+                            range.h_pos = Some(x);
+                            output.state.cursor.set_char_range(Some(range));
+                            output.state.clone().store(ui.ctx(), id);
+                            output.cursor_range = Some(range);
+                            if view.intersects(cursor.translate(to_screen)) {
+                                let now = ui.input(|i| i.time);
+                                self.glide.add(-distance, now, self.motion);
+                            } else {
+                                self.scroll_to_cursor = true;
+                            }
+                            ui.ctx().request_repaint();
+                        }
+                        if output.response.has_focus()
+                            && ui.input(|i| i.focused)
+                            && let Some(range) = output.cursor_range
+                        {
+                            let rect = output.galley.pos_from_cursor(range.primary);
+                            let rect = cursor::shape_at(rect, row_height);
+                            let (now, dt) = ui.input(|i| (i.time, i.stable_dt.min(0.05)));
+                            let duration = self.motion.cursor_ms / 1000.0;
+                            // Relative to the text, so scrolling doesn't bend it.
+                            let moving = self.cursor.update(doc.id, rect, duration, now, dt);
+                            let (visible, rest) = self.cursor.blink(now);
+                            if visible {
+                                let mut outline = self.cursor.outline();
+                                outline.iter_mut().for_each(|p| *p += to_screen);
+                                let shape =
+                                    egui::Shape::convex_polygon(outline, p.accent, Stroke::NONE);
+                                ui.painter().add(shape);
+                            }
+                            if moving {
+                                ui.ctx().request_repaint();
+                            } else {
+                                let rest = Duration::from_secs_f64(rest);
+                                ui.ctx().request_repaint_after(rest);
+                            }
+                        }
+                        if active
+                            && page.is_none()
+                            && std::mem::take(&mut self.scroll_to_cursor)
+                            && let Some(range) = output.cursor_range
+                        {
+                            let cursor = output.galley.pos_from_cursor(range.primary);
+                            ui.scroll_to_rect(cursor.translate(to_screen), None);
+                        }
+                        if active && self.focus_editor && !has_dialog {
+                            output.response.request_focus();
+                            self.focus_editor = false;
+                        }
+                        output
+                    });
+                    ui.add_space(padding);
+                    output.inner
+                })
+                .inner
+        });
+        if self.line_numbers {
+            let output = output.inner;
+            let cursor = output.cursor_range.map(|range| {
+                let row = output.galley.pos_from_cursor(range.primary);
+                row.center().y + output.galley_pos.y
+            });
+            let painter = ui.painter().with_clip_rect(whole);
+            let lines = numbered_rows(&output.galley.rows, output.galley_pos.y);
+            for (number, line) in lines {
+                if line.max < whole.top() {
+                    continue;
+                }
+                if line.min > whole.bottom() {
+                    break;
+                }
+                let current = cursor.is_some_and(|y| line.contains(y));
+                let color = if current { p.text } else { p.muted };
+                let first_row = line.min + row_height / 2.0;
+                let at = egui::pos2(text_left - GUTTER_GAP, first_row);
+                let font = number_font.clone();
+                painter.text(at, Align2::RIGHT_CENTER, number, font, color);
+            }
+        }
+    }
+
+    fn search_bar(&mut self, ui: &mut Ui, p: &Palette, commands: &mut Vec<Command>) {
+        let query_id = Id::unique("search query");
+        let replacement_id = Id::unique("search replacement");
+        let name = |ui: &Ui, id, name: &str| {
+            ui.ctx()
+                .accesskit_node_builder(id, |node| node.set_label(name));
+        };
+
+        // Taken before the inputs see it, because Enter would make them lose focus.
+        if self.dialog.is_none() {
+            let focused = ui.memory(|m| m.focused());
+            ui.input_mut(|i| {
+                if focused == Some(query_id) {
+                    if i.consume_key(Modifiers::SHIFT, Key::Enter) {
+                        commands.push(Command::FindPrevious);
+                    } else if i.consume_key(Modifiers::NONE, Key::Enter) {
+                        commands.push(Command::FindNext);
+                    }
+                } else if focused == Some(replacement_id)
+                    && i.consume_key(Modifiers::NONE, Key::Enter)
+                {
+                    commands.push(Command::Replace);
+                }
+            });
+        }
+
+        let mut changed = false;
+        ui.horizontal(|ui| {
+            let output = search_input(&mut self.search.query, query_id)
+                .hint_text("Find")
+                .show(ui);
+            name(ui, query_id, "Find");
+            changed |= output.response.response.changed();
+            if std::mem::take(&mut self.focus_search) {
+                output.response.response.request_focus();
+                // Select everything, so typing starts a new search.
+                let mut state = output.state;
+                let all = CCursorRange::two(
+                    CCursor::new(0),
+                    cursor_at(&self.search.query, self.search.query.len()),
+                );
+                state.cursor.set_char_range(Some(all));
+                state.store(ui.ctx(), query_id);
+            }
+
+            self.search.refresh(&self.docs[self.active].text);
+            let any = !self.search.matches().is_empty();
+            ui.add_enabled_ui(any, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let up = UiButton::icon(icon::UP, "Previous match").show(ui, p);
+                if up.on_hover_text("Previous (Shift+F3)").clicked() {
+                    commands.push(Command::FindPrevious);
+                }
+                let down = UiButton::icon(icon::DOWN, "Next match").show(ui, p);
+                if down.on_hover_text("Next (F3 or Enter)").clicked() {
+                    commands.push(Command::FindNext);
+                }
+                const CONFIRM_FOR: Duration = Duration::from_secs(2);
+                let copied = self.copied_at.is_some_and(|t| t.elapsed() < CONFIRM_FOR);
+                if copied {
+                    ui.ctx().request_repaint_after(CONFIRM_FOR);
+                }
+                let copy = UiButton::text(if copied { "Copied" } else { "Copy matches" })
+                    .with_icon(icon::COPY)
+                    .min_width(128.0)
+                    .show(ui, p)
+                    .on_hover_text("Copy all matched text, one match per line");
+                if copy.clicked() {
+                    commands.push(Command::CopyMatches);
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let close = UiButton::icon(icon::CLOSE, "Close search").show(ui, p);
+                if close.on_hover_text("Close (Esc)").clicked() {
+                    commands.push(Command::CloseSearch);
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    let count = self.search.matches().len();
+                    let note = if let Some(error) = self.search.error() {
+                        RichText::new(error).color(p.alert)
+                    } else if count > 0 {
+                        let current = self.search.current() + 1;
+                        RichText::new(format!("{current} of {count}")).color(p.muted)
+                    } else if self.search.query.is_empty() {
+                        return;
+                    } else {
+                        RichText::new("No matches").color(p.muted)
+                    };
+                    ui.add(Label::new(note).truncate());
+                });
+            });
+        });
+        ui.horizontal(|ui| {
+            search_input(&mut self.search.replacement, replacement_id)
+                .hint_text("Replace with")
+                .show(ui);
+            name(ui, replacement_id, "Replace with");
+            let any = !self.search.matches().is_empty();
+            ui.add_enabled_ui(any, |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                let one = UiButton::text("Replace").show(ui, p);
+                if one.on_hover_text("Replace this match (Enter)").clicked() {
+                    commands.push(Command::Replace);
+                }
+                if UiButton::text("Replace all").show(ui, p).clicked() {
+                    commands.push(Command::ReplaceAll);
+                }
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                changed |= ui
+                    .add(Checkbox::new(&mut self.search.match_case, "Match case"))
+                    .changed();
+                let modes = [
+                    (search::Mode::Plain, "Plain", "Find exactly this text"),
+                    (
+                        search::Mode::Wildcard,
+                        "Wildcard",
+                        "? is any character, * is any number of characters",
+                    ),
+                    (
+                        search::Mode::Regex,
+                        "Regex",
+                        "Regular expression. Use $1 in the replacement for group 1",
+                    ),
+                ];
+                changed |= choice(ui, p, &mut self.search.mode, &modes);
+            });
+        });
+        if changed {
+            self.scroll_to_match = true;
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui, p: &Palette, now: Instant, commands: &mut Vec<Command>) {
+        ui.horizontal(|ui| {
+            let menu = UiButton::icon(icon::MENU, "Menu").show(ui, p);
+            Popup::menu(&menu)
+                .width(270.0)
+                .show(|ui| self.menu(ui, p, commands));
+            self.words(ui, p, now);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let clock = chrono::Local::now().format("%-I:%M %p").to_string();
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.label(RichText::new(clock).color(p.muted));
+                ui.add_space(4.0);
+                let busy = self.timer.is_running() || self.timer.is_paused();
+                let tomato = ui.add_enabled_ui(!busy, |ui| tomato_button(ui, p)).inner;
+                let tomato = tomato
+                    .on_hover_text("Start a pomodoro: 25 minutes, then a tomato below the text")
+                    .on_disabled_hover_text("Reset the timer to start a pomodoro");
+                if tomato.clicked() {
+                    commands.push(Command::StartPomodoro);
+                }
+                let log = UiButton::text("Log time").with_icon(icon::FLAG).show(ui, p);
+                if log
+                    .on_hover_text("Add the timer's time at the end of the text (Ctrl+P)")
+                    .clicked()
+                {
+                    commands.push(Command::LogTime);
+                }
+                self.timer_options(ui, p);
+                let reset = UiButton::icon(icon::RESET, "Reset").show(ui, p);
+                if reset.on_hover_text("Reset the timer (Shift+F5)").clicked() {
+                    commands.push(Command::ResetTimer);
+                }
+                let (label, symbol) = if self.timer.is_running() {
+                    ("Pause", icon::PAUSE)
+                } else if self.timer.is_paused() {
+                    ("Resume", icon::PLAY)
+                } else {
+                    ("Start", icon::PLAY)
+                };
+                // Fixed width, so the buttons don't move when the label changes.
+                let toggle = UiButton::text(label)
+                    .with_icon(symbol)
+                    .accent()
+                    .min_width(96.0)
+                    .show(ui, p);
+                if toggle.on_hover_text("F5").clicked() {
+                    commands.push(Command::ToggleTimer);
+                }
+                let (text, size, color) = if self.timer.is_finished() {
+                    ("Time's up!".to_owned(), 16.0, p.alert)
+                } else if self.timer.is_running() {
+                    (self.timer.display(now), 19.0, p.text)
+                } else {
+                    (self.timer.display(now), 19.0, p.muted)
+                };
+                let font = fonts::semibold(ui.ctx(), size);
+                ui.label(RichText::new(text).font(font).color(color));
+            });
+        });
+    }
+
+    /// Word count, which opens the goal and details.
+    fn words(&mut self, ui: &mut Ui, p: &Palette, now: Instant) {
+        let words = self.docs[self.active].words();
+        let selected = self.selected_words(ui.ctx());
+        let text = if selected > 0 {
+            format!("{selected} of {words} words")
+        } else if self.goal > 0 {
+            format!("{words} / {} words", self.goal)
+        } else if words == 1 {
+            "1 word".to_owned()
+        } else {
+            format!("{words} words")
+        };
+        let button = UiButton::text(&text)
+            .name(&format!("Words: {words}"))
+            .show(ui, p);
+        if self.goal > 0 {
+            // Progress, as a thin line below the text.
+            let line = button.rect.shrink2(vec2(10.0, 0.0));
+            let line = Rect::from_min_max(
+                egui::pos2(line.left(), line.bottom() - 4.0),
+                egui::pos2(line.right(), line.bottom() - 1.0),
+            );
+            let mut done = line;
+            let part = (words as f32 / self.goal as f32).min(1.0);
+            done.set_width(line.width() * part);
+            ui.painter().rect_filled(line, 1.5, p.border);
+            ui.painter().rect_filled(done, 1.5, p.accent);
+        }
+        let speed = self.speed(now);
+        // The rest of the bar needs this much. The details always show the speed.
+        const TIMER_WIDTH: f32 = 580.0;
+        if let Some(speed) = speed
+            && ui.available_width() > TIMER_WIDTH
+        {
+            ui.label(RichText::new(format!("{speed} wpm")).color(p.muted))
+                .on_hover_text("Words per minute while the timer runs");
+        }
+
+        let button = button.on_hover_text("Word goal and details");
+        Popup::menu(&button)
+            .width(250.0)
+            .style(StyleModifier::default()) // Menus hide the boxes of input fields.
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.label(RichText::new("Word goal").strong());
+                ui.horizontal(|ui| {
+                    let goal = DragValue::new(&mut self.goal)
+                        .range(0..=MAX_GOAL)
+                        .custom_formatter(|n, _| {
+                            if n == 0.0 {
+                                "Off".to_owned()
+                            } else {
+                                n.to_string()
+                            }
+                        });
+                    ui.add(goal).on_hover_text("Drag, or click to type");
+                    for preset in [0, 150, 250, 500] {
+                        let name = if preset == 0 {
+                            "Off".to_owned()
+                        } else {
+                            preset.to_string()
+                        };
+                        let button = UiButton::text(&name).height(28.0).show(ui, p);
+                        if button.clicked() {
+                            self.goal = preset;
+                        }
+                    }
+                });
+                ui.separator();
+                let characters = self.docs[self.active].text.chars().count();
+                let mut row = |name: &str, value: String| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(name).color(p.muted));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            ui.label(value);
+                        });
+                    });
+                };
+                row("Words", words.to_string());
+                row("Selected words", selected.to_string());
+                row("Characters", characters.to_string());
+                row(
+                    "Speed",
+                    match speed {
+                        Some(speed) => format!("{speed} words/min"),
+                        None if self.timer.is_running() => "Measuring…".to_owned(),
+                        None => "Start the timer".to_owned(),
+                    },
+                );
+            });
+    }
+
+    fn timer_options(&mut self, ui: &mut Ui, p: &Palette) {
+        let label = match self.timer.mode() {
+            _ if self.timer.is_pomodoro() => "Pomodoro",
+            Mode::CountUp => "Count up",
+            Mode::CountDown => "Countdown",
+        };
+        let button = UiButton::text(label)
+            .with_icon(icon::DOWN)
+            .icon_after()
+            .min_width(112.0)
+            .show(ui, p);
+        let button = match self.timer.limit_seconds() {
+            limit if limit > 0 && self.timer.mode() == Mode::CountUp => {
+                button.on_hover_text(format!("Ends at {}", format_length(limit)))
+            }
+            _ => button,
+        };
+        Popup::menu(&button)
+            .width(300.0)
+            .style(StyleModifier::default()) // Menus hide the boxes of input fields.
+            .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                // Changing these resets the timer, so don't allow it mid-session.
+                let busy = self.timer.is_running() || self.timer.is_paused();
+                if busy {
+                    ui.label(RichText::new("Reset the timer to change it.").color(p.muted));
+                }
+                ui.add_enabled_ui(!busy, |ui| {
+                    let mut mode = self.timer.mode();
+                    let modes = [
+                        (Mode::CountUp, "Count up", ""),
+                        (Mode::CountDown, "Count down", ""),
+                    ];
+                    if choice(ui, p, &mut mode, &modes) {
+                        self.timer.set_mode(mode);
+                    }
+                    ui.horizontal(|ui| {
+                        // Counting up can go on without an end, which is 0 here.
+                        let up = mode == Mode::CountUp;
+                        let (before, least) = if up {
+                            (self.timer.limit_seconds(), 0)
+                        } else {
+                            (self.timer.target_seconds(), 1)
+                        };
+                        let mut seconds = before;
+                        let drag = DragValue::new(&mut seconds)
+                            .range(least..=MAX_TARGET)
+                            .speed(20.0)
+                            .custom_formatter(|n, _| match n as u64 {
+                                0 => "No end".to_owned(),
+                                n => format_length(n),
+                            })
+                            .custom_parser(move |text| {
+                                if up && text.trim() == "0" {
+                                    return Some(0.0);
+                                }
+                                parse_length(text).map(|s| s as f64)
+                            });
+                        let drag = ui
+                            .add(drag)
+                            .on_hover_text("Click to type, such as 27s, 5m or 1:30");
+                        if drag.dragged() {
+                            // Whole minutes are enough for the mouse.
+                            seconds = (seconds.div_ceil(60) * 60).max(least * 60);
+                        }
+                        for preset in [20, 40, 60] {
+                            let name = preset.to_string();
+                            if UiButton::text(&name).height(28.0).show(ui, p).clicked() {
+                                seconds = preset * 60;
+                            }
+                        }
+                        if up
+                            && before > 0
+                            && UiButton::text("No end").height(28.0).show(ui, p).clicked()
+                        {
+                            seconds = 0;
+                        }
+                        if seconds != before {
+                            if up {
+                                self.timer.set_limit_seconds(seconds);
+                            } else {
+                                self.timer.set_target_seconds(seconds);
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                ui.checkbox(&mut self.sound, "Play a sound at the end");
+            });
+    }
+
+    fn menu(&mut self, ui: &mut Ui, p: &Palette, commands: &mut Vec<Command>) {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let close = Command::CloseTab(self.docs[self.active].id);
+        for (symbol, label, shortcut, command) in [
+            (icon::NEW, "New", "Ctrl+N", Command::New),
+            (icon::OPEN, "Open…", "Ctrl+O", Command::Open),
+            (icon::SAVE, "Save", "Ctrl+S", Command::Save),
+            (icon::SAVE_AS, "Save as…", "Ctrl+Shift+S", Command::SaveAs),
+            (icon::CLOSE, "Close tab", "Ctrl+W", close),
+        ] {
+            if menu_item(ui, p, symbol, label, shortcut).clicked() {
+                commands.push(command);
+            }
+        }
+        ui.separator();
+        if menu_item(ui, p, icon::SEARCH, "Find and replace", "Ctrl+F").clicked() {
+            commands.push(Command::OpenSearch);
+        }
+        for (symbol, label, shortcut, direction) in [
+            (
+                icon::SIDE_BY_SIDE,
+                "Side by side",
+                "Alt+V",
+                Direction::SideBySide,
+            ),
+            (icon::STACKED, "Stacked", "Alt+H", Direction::Stacked),
+        ] {
+            let on = self.split.is_some_and(|s| s.direction == direction);
+            let label = if on { "Close split view" } else { label };
+            if menu_item(ui, p, symbol, label, shortcut).clicked() {
+                commands.push(Command::ToggleSplit(direction));
+            }
+        }
+        if menu_item(ui, p, icon::APPEARANCE, "Appearance…", "").clicked() {
+            self.appearance_open = true;
+        }
+        if menu_item(ui, p, icon::MOTION, "Motion…", "").clicked() {
+            self.motion_open = true;
+        }
+        if menu_item(ui, p, icon::FULL_SCREEN, "Full screen", "F11").clicked() {
+            commands.push(Command::ToggleFullscreen);
+        }
+        if menu_item(ui, p, icon::ZEN, "Zen mode", "F12 or Ctrl+Shift+F").clicked() {
+            commands.push(Command::ToggleZen);
+        }
+    }
+
+    fn tab_bar(&mut self, ui: &mut Ui, p: &Palette, commands: &mut Vec<Command>) {
+        let mut selected = None;
+        ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                for (i, doc) in self.docs.iter().enumerate() {
+                    let tab = tab(
+                        ui,
+                        p,
+                        doc.id,
+                        &doc.name(),
+                        &tab_label(doc),
+                        i == self.active,
+                    );
+                    let mut response = tab.tab;
+                    if let Some(path) = &doc.path {
+                        response = response.on_hover_text(path.display().to_string());
+                    }
+                    if tab.close.clicked() || response.middle_clicked() {
+                        commands.push(Command::CloseTab(doc.id));
+                    } else if response.clicked() {
+                        selected = Some(i);
+                    }
+                }
+                let add = UiButton::icon(icon::ADD, "New tab")
+                    .height(28.0)
+                    .show(ui, p);
+                if add.on_hover_text("New (Ctrl+N)").clicked() {
+                    commands.push(Command::New);
+                }
+            });
+        });
+        if let Some(i) = selected {
+            self.select(i);
+        }
+    }
+
+    fn appearance_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.appearance_open {
+            return;
+        }
+        let fonts = self.system_fonts.get_or_insert_with(SystemFonts::load);
+        let mut open = true;
+        egui::Window::new("Appearance")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(362.0)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    for theme in Theme::ALL {
+                        if theme_preview(ui, p, theme, theme == self.theme).clicked() {
+                            self.theme = theme;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+                egui::Grid::new("sizes").num_columns(2).show(ui, |ui| {
+                    let label = ui.label("Text size");
+                    ui.add(
+                        Slider::new(&mut self.font_size, FONT_SIZES)
+                            .step_by(1.0)
+                            .fixed_decimals(0),
+                    )
+                    .labelled_by(label.id);
+                    ui.end_row();
+                    let label = ui.label("Line length");
+                    ui.add_enabled(
+                        self.wrap && !self.full_width,
+                        Slider::new(&mut self.text_width, TEXT_WIDTHS).suffix(" letters"),
+                    )
+                    .labelled_by(label.id);
+                    ui.end_row();
+                    ui.label("");
+                    ui.add_enabled(
+                        self.wrap,
+                        Checkbox::new(&mut self.full_width, "Use the full window width"),
+                    );
+                    ui.end_row();
+                    ui.label("");
+                    ui.horizontal(|ui| {
+                        let wrap = ui.checkbox(&mut self.wrap, "Wrap lines");
+                        self.scroll_to_cursor |= wrap.on_hover_text("Alt+Z").changed();
+                        ui.checkbox(&mut self.line_numbers, "Line numbers")
+                            .on_hover_text("Ctrl+L");
+                    });
+                    ui.end_row();
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    let filter = TextEdit::singleline(&mut self.font_filter)
+                        .hint_text("Search fonts")
+                        .margin(Margin::symmetric(10, 7))
+                        .desired_width(200.0)
+                        .show(ui);
+                    let id = filter.response.response.id;
+                    ui.ctx()
+                        .accesskit_node_builder(id, |node| node.set_label("Search fonts"));
+                    if UiButton::text("Default font").show(ui, p).clicked() {
+                        self.font.clear();
+                    }
+                });
+                let filter = self.font_filter.trim().to_lowercase();
+                let names: Vec<&String> = fonts
+                    .names()
+                    .iter()
+                    .filter(|name| name.to_lowercase().contains(&filter))
+                    .collect();
+                if names.is_empty() {
+                    ui.label(RichText::new("No matching fonts").color(p.muted));
+                }
+                let row = ui.spacing().interact_size.y;
+                // The rest of the window needs about 390 points.
+                let height = (ui.ctx().content_rect().height() - 410.0).clamp(90.0, 200.0);
+                ScrollArea::vertical()
+                    .max_height(height)
+                    .min_scrolled_height(height)
+                    .auto_shrink([false, true])
+                    .show_rows(ui, row, names.len(), |ui, rows| {
+                        for name in &names[rows] {
+                            if ui.selectable_label(self.font == **name, *name).clicked() {
+                                self.font.clone_from(name);
+                                self.font_file = None;
+                            }
+                        }
+                    });
+            });
+        if !open {
+            self.appearance_open = false;
+            self.focus_editor = true;
+        }
+    }
+
+    /// Settings for scrolling and the cursor. The text can be scrolled while it is open.
+    fn motion_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.motion_open {
+            return;
+        }
+        let motion = &mut self.motion;
+        let mut open = true;
+        egui::Window::new("Motion")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(320.0)
+            .pivot(Align2::CENTER_CENTER)
+            .default_pos(ctx.content_rect().center())
+            .show(ctx, |ui| {
+                ui.label(RichText::new("Scrolling").strong());
+                speed_curve(ui, p, motion);
+                egui::Grid::new("motion").num_columns(2).show(ui, |ui| {
+                    let mut row = |name: &str, help: &str, slider: Slider| {
+                        let label = ui.label(name);
+                        let slider = ui.add(slider.fixed_decimals(0));
+                        slider.labelled_by(label.id).on_hover_text(help);
+                        ui.end_row();
+                    };
+                    row(
+                        "Distance",
+                        "How far one step of the mouse wheel moves the text",
+                        Slider::new(&mut motion.lines, Motion::LINES)
+                            .step_by(1.0)
+                            .suffix(" lines"),
+                    );
+                    row(
+                        "Duration",
+                        "Shorter is quicker, longer is calmer",
+                        Slider::new(&mut motion.scroll_ms, Motion::SCROLL_MS)
+                            .step_by(10.0)
+                            .suffix(" ms"),
+                    );
+                    row(
+                        "Soft start",
+                        "Part of the time spent speeding up",
+                        Slider::new(&mut motion.start, Motion::PERCENT)
+                            .step_by(5.0)
+                            .suffix(" %"),
+                    );
+                    row(
+                        "Soft stop",
+                        "Part of the time spent slowing down",
+                        Slider::new(&mut motion.stop, Motion::PERCENT)
+                            .step_by(5.0)
+                            .suffix(" %"),
+                    );
+                    row(
+                        "Cursor glide",
+                        "How long the cursor takes to a new place. 0 turns it off",
+                        Slider::new(&mut motion.cursor_ms, Motion::CURSOR_MS)
+                            .step_by(10.0)
+                            .suffix(" ms"),
+                    );
+                });
+                ui.add_space(4.0);
+                if UiButton::text("Default motion").show(ui, p).clicked() {
+                    *motion = Motion::default();
+                }
+            });
+        if !open {
+            self.motion_open = false;
+            self.focus_editor = true;
+        }
+    }
+
+    fn show_dialog(&self, ctx: &egui::Context, p: &Palette, dialog: &Dialog) -> Option<Answer> {
+        let name = |id: u64| {
+            let doc = self.docs.iter().find(|d| d.id == id);
+            doc.map(|d| d.name()).unwrap_or_default()
+        };
+        let save_buttons = [
+            ("Save", Answer::Save),
+            ("Don't save", Answer::Discard),
+            ("Cancel", Answer::Cancel),
+        ];
+        // The first button is the main one.
+        let (title, message, buttons) = match dialog {
+            Dialog::Error(message) => (
+                "Something went wrong",
+                message.clone(),
+                vec![("OK", Answer::Cancel)],
+            ),
+            Dialog::Recovered(count) => (
+                "Your text is back",
+                format!(
+                    "Tempo Write did not close properly last time. {} restored, but not saved \
+                     yet.",
+                    if *count == 1 {
+                        "One document was".to_owned()
+                    } else {
+                        format!("{count} documents were")
+                    }
+                ),
+                vec![("OK", Answer::Cancel)],
+            ),
+            Dialog::CloseTab(id) => (
+                "Save your changes?",
+                format!("{} has changes that are not saved.", name(*id)),
+                save_buttons.to_vec(),
+            ),
+            Dialog::Quit => {
+                let names: Vec<_> = self
+                    .docs
+                    .iter()
+                    .filter(|d| d.is_dirty())
+                    .map(|d| d.name())
+                    .collect();
+                let message = format!("Not saved yet:\n{}", names.join("\n"));
+                ("Save before closing?", message, save_buttons.to_vec())
+            }
+            Dialog::Changed { id, .. } => (
+                "The file has changed",
+                format!(
+                    "Another program changed {} after you opened it. Overwriting it loses those \
+                     changes.",
+                    name(*id)
+                ),
+                vec![
+                    ("Save as…", Answer::SaveAs),
+                    ("Overwrite", Answer::Save),
+                    ("Cancel", Answer::Cancel),
+                ],
+            ),
+        };
+        let mut answer = None;
+        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(20));
+        let modal = egui::Modal::new(Id::unique("dialog"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                let font = fonts::semibold(ui.ctx(), 18.0);
+                ui.label(RichText::new(title).font(font));
+                ui.label(RichText::new(message).color(p.muted));
+                ui.add_space(10.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    for (i, (text, value)) in buttons.into_iter().enumerate() {
+                        let mut button = UiButton::text(text).min_width(84.0);
+                        if i == 0 {
+                            button = button.accent();
+                        }
+                        if button.show(ui, p).clicked() {
+                            answer = Some(value);
+                        }
+                    }
+                });
+            });
+        if answer.is_none() && modal.should_close() {
+            answer = Some(Answer::Cancel);
+        }
+        answer
+    }
+}
+
+/// Windows also types the letter of a shortcut with Alt. This removes it, so that it doesn't
+/// end up in the text.
+fn drop_typed_letter(events: &mut Vec<egui::Event>, shortcut: Modifiers, shortcut_key: Key) {
+    let mut after_shortcut = false;
+    events.retain(|event| {
+        let typed = after_shortcut && matches!(event, egui::Event::Text(_));
+        after_shortcut = matches!(
+            event,
+            egui::Event::Key { key, pressed: true, modifiers, .. }
+                if *key == shortcut_key && modifiers.matches_exact(shortcut)
+        );
+        !typed
+    });
+}
+
+impl Split {
+    /// The space of both panes, without the gap between them.
+    fn areas(&self, rect: Rect) -> (Rect, Rect) {
+        const GAP: f32 = 8.0;
+        let cut = |range: Rangef, least: f32| {
+            let least = least.min(range.span() / 2.0);
+            range.min + (range.span() * self.ratio).clamp(least, range.span() - least)
+        };
+        match self.direction {
+            Direction::SideBySide => {
+                let x = cut(rect.x_range(), 240.0);
+                (
+                    rect.with_max_x(x - GAP / 2.0),
+                    rect.with_min_x(x + GAP / 2.0),
+                )
+            }
+            Direction::Stacked => {
+                let y = cut(rect.y_range(), 120.0);
+                (
+                    rect.with_max_y(y - GAP / 2.0),
+                    rect.with_min_y(y + GAP / 2.0),
+                )
+            }
+        }
+    }
+}
+
+fn bottom_frame(p: &Palette) -> Frame {
+    card(p).outer_margin(Margin {
+        left: EDGE,
+        right: EDGE,
+        top: 4,
+        bottom: EDGE,
+    })
+}
+
+/// Line numbers with the vertical space of each line. A wrapped line has several rows.
+pub(super) fn numbered_rows(
+    rows: &[PlacedRow],
+    top: f32,
+) -> impl Iterator<Item = (usize, Rangef)> + '_ {
+    rows.split_inclusive(|row| row.ends_with_newline)
+        .enumerate()
+        .map(move |(i, line)| {
+            let (first, last) = (line[0].rect(), line[line.len() - 1].rect());
+            (i + 1, Rangef::new(top + first.top(), top + last.bottom()))
+        })
+}
+
+fn search_input(text: &mut String, id: Id) -> TextEdit<'_> {
+    TextEdit::singleline(text)
+        .id(id)
+        .desired_width(230.0)
+        .margin(Margin::symmetric(10, 7))
+}
+
+struct Tab {
+    tab: egui::Response,
+    close: egui::Response,
+}
+
+/// `label` is for screen readers, and says if there are unsaved changes.
+fn tab(ui: &mut Ui, p: &Palette, id: u64, name: &str, label: &str, active: bool) -> Tab {
+    const CLOSE: f32 = 26.0;
+    const PADDING: f32 = 12.0;
+    let color = if active { p.text } else { p.muted };
+    let font = FontId::proportional(13.0);
+    let text = ui.painter().layout(name.to_owned(), font, color, 240.0);
+    let size = vec2(PADDING + text.size().x + CLOSE, 28.0);
+    let (rect, tab) = ui.allocate_exact_size(size, Sense::click());
+    tab.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+
+    let hovered = ui.rect_contains_pointer(rect);
+    let light = ui
+        .ctx()
+        .animate_bool_with_time(Id::unique(("tab", id)), hovered, 0.12);
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, 8.0, p.hover.gamma_multiply(1.6));
+        let line = Rect::from_center_size(
+            egui::pos2(rect.center().x, rect.bottom() - 1.5),
+            vec2(rect.width() - 24.0, 2.0),
+        );
+        painter.rect_filled(line, 1.0, p.accent);
+    } else {
+        painter.rect_filled(rect, 8.0, p.hover.gamma_multiply(light));
+    }
+    let at = egui::pos2(rect.left() + PADDING, rect.center().y - text.size().y / 2.0);
+    painter.galley(at, text, color);
+
+    let mut close_rect = rect;
+    close_rect.set_left(rect.right() - CLOSE);
+    let close = ui.interact(close_rect, Id::unique(("close tab", id)), Sense::click());
+    close.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("Close {label}")));
+    let center = close_rect.center();
+    // A dot marks unsaved changes. It makes way for the cross under the mouse.
+    if label != name && !hovered {
+        ui.painter().circle_filled(center, 3.5, p.accent);
+    } else if active || hovered {
+        if close.hovered() {
+            let back = Rect::from_center_size(center, vec2(20.0, 20.0));
+            ui.painter().rect_filled(back, 6.0, p.hover);
+        }
+        let stroke = Stroke::new(1.2, color);
+        for y in [3.5, -3.5] {
+            ui.painter()
+                .line_segment([center - vec2(3.5, y), center + vec2(3.5, y)], stroke);
+        }
+    }
+    Tab { tab, close }
+}
+
+/// The speed of one scroll movement over time.
+fn speed_curve(ui: &mut Ui, p: &Palette, motion: &Motion) {
+    const POINTS: usize = 80;
+    let size = vec2(ui.available_width(), 84.0);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    response.on_hover_text("Speed of the text, from the start to the end of a step");
+    let painter = ui.painter();
+    painter.rect(
+        rect,
+        8.0,
+        p.field,
+        Stroke::new(1.0, p.border),
+        StrokeKind::Inside,
+    );
+    let plot = rect.shrink2(vec2(14.0, 12.0));
+    let line = (0..=POINTS)
+        .map(|i| {
+            let time = i as f32 / POINTS as f32;
+            let speed = motion.speed(f64::from(time)) as f32;
+            egui::pos2(
+                egui::lerp(plot.x_range(), time),
+                egui::lerp(plot.bottom()..=plot.top(), speed),
+            )
+        })
+        .collect();
+    painter.hline(plot.x_range(), plot.bottom(), Stroke::new(1.0, p.border));
+    painter.line(line, Stroke::new(2.0, p.accent));
+}
+
+fn theme_preview(ui: &mut Ui, p: &Palette, theme: Theme, selected: bool) -> egui::Response {
+    let colors = theme.palette();
+    let (rect, response) = ui.allocate_exact_size(vec2(66.0, 72.0), Sense::click());
+    let name = theme.name();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, true, format!("{name} theme")));
+    let picture = Rect::from_min_size(rect.min, vec2(rect.width(), 48.0));
+    paint_gradient(ui, picture, colors.background);
+    // Rounds the picture's corners by drawing over them.
+    let painter = ui.painter();
+    let frame = Stroke::new(6.0, p.popup);
+    painter.rect_stroke(picture.expand(3.0), 11.0, frame, StrokeKind::Middle);
+    let color = if selected || response.hovered() {
+        p.accent
+    } else {
+        p.border
+    };
+    let edge = Stroke::new(if selected { 2.0 } else { 1.0 }, color);
+    painter.rect_stroke(picture, 8.0, edge, StrokeKind::Inside);
+    let sample = FontId::proportional(18.0);
+    painter.text(
+        picture.center(),
+        Align2::CENTER_CENTER,
+        "Aa",
+        sample,
+        colors.text,
+    );
+    let at = egui::pos2(rect.center().x, rect.bottom() - 10.0);
+    let font = FontId::proportional(12.5);
+    painter.text(at, Align2::CENTER_CENTER, name, font, p.text);
+    response
+}
+
+fn highlight(text: &str, search: &Search, font: &FontId, p: &Palette) -> LayoutJob {
+    /// Keeps typing fast when nearly everything matches.
+    const MAX_HIGHLIGHTS: usize = 5000;
+    let format = TextFormat::simple(font.clone(), p.text);
+    let mut job = LayoutJob::default();
+    let mut done = 0;
+    let skip = search.current().saturating_sub(MAX_HIGHLIGHTS / 2);
+    for (i, found) in search
+        .matches()
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .take(MAX_HIGHLIGHTS)
+    {
+        if found.start > done {
+            job.append(&text[done..found.start], 0.0, format.clone());
+        }
+        let background = if i == search.current() {
+            p.found_current
+        } else {
+            p.found
+        };
+        job.append(
+            &text[found.clone()],
+            0.0,
+            TextFormat {
+                background,
+                ..format.clone()
+            },
+        );
+        done = found.end;
+    }
+    if done < text.len() || text.is_empty() {
+        job.append(&text[done..], 0.0, format);
+    }
+    job
+}

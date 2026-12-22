@@ -1,0 +1,1013 @@
+//! Drives the real interface without a window.
+
+use super::*;
+use egui_kittest::{Harness, kittest::Queryable as _};
+
+fn harness() -> Harness<'static, App> {
+    harness_with_step(0.25)
+}
+
+/// `step` is the time between frames.
+fn harness_with_step(step: f32) -> Harness<'static, App> {
+    let builder = Harness::builder().with_size([900.0, 700.0]);
+    let mut h = builder.with_step_dt(step).build_ui_state(
+        |ui, app: &mut App| {
+            let now = Instant::now();
+            app.update(ui.ctx(), now);
+            app.show(ui, now, None);
+        },
+        App::new(Vec::new(), None, None),
+    );
+    h.run_steps(3);
+    h
+}
+
+fn type_text(h: &mut Harness<'static, App>, text: &str) {
+    h.event(egui::Event::Text(text.to_owned()));
+    h.run_steps(3);
+}
+
+fn click(h: &mut Harness<'static, App>, label: &str) {
+    h.get_by_label(label).click();
+    h.run_steps(3);
+}
+
+#[test]
+fn typing_updates_word_count() {
+    let mut h = harness();
+    h.get_by_label("Words: 0");
+    type_text(&mut h, "Editing area here");
+    h.get_by_label("Words: 3");
+    h.get_by_label("doc 01.md*");
+}
+
+#[test]
+fn timer_buttons_work() {
+    let mut h = harness();
+    click(&mut h, "Start");
+    assert!(h.state().timer.is_running());
+    click(&mut h, "Pause");
+    assert!(h.state().timer.is_paused());
+    click(&mut h, "Resume");
+    assert!(h.state().timer.is_running());
+    click(&mut h, "Reset");
+    assert!(!h.state().timer.is_running() && !h.state().timer.is_paused());
+}
+
+#[test]
+fn tabs_keep_their_own_text() {
+    let mut h = harness();
+    type_text(&mut h, "first");
+    click(&mut h, "New tab");
+    type_text(&mut h, "second tab");
+    h.get_by_label("Words: 2");
+    click(&mut h, "doc 01.md*");
+    h.get_by_label("Words: 1");
+    assert_eq!(h.state().docs[1].text, "second tab");
+}
+
+#[test]
+fn closing_unsaved_tab_asks_first() {
+    let mut h = harness();
+    type_text(&mut h, "keep me");
+    click(&mut h, "Close doc 01.md*");
+    click(&mut h, "Cancel");
+    assert_eq!(h.state().docs[0].text, "keep me");
+    // The editor takes typing again after the dialog closes.
+    type_text(&mut h, " please");
+    h.get_by_label("Words: 3");
+    click(&mut h, "Close doc 01.md*");
+    click(&mut h, "Don't save");
+    assert!(h.state().docs[0].is_pristine());
+}
+
+#[test]
+fn undo_restores_text() {
+    let mut h = harness();
+    type_text(&mut h, "hello");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().docs[0].text, "");
+    assert!(!h.state().docs[0].is_dirty());
+}
+
+#[test]
+fn saves_an_existing_file_with_shortcut() {
+    let path = std::env::temp_dir().join(format!("tempo-write-ui-{}.txt", std::process::id()));
+    std::fs::write(&path, "old").unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    h.run_steps(3);
+    type_text(&mut h, "new ");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    h.run_steps(3);
+    assert!(!h.state().docs[0].is_dirty());
+    let saved = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert!(saved.contains("new ") && saved.contains("old"), "{saved}");
+}
+
+#[test]
+fn font_can_be_picked_and_cleared() {
+    let mut h = harness();
+    type_text(&mut h, "hello");
+    click(&mut h, "Menu");
+    click(&mut h, "Appearance…");
+    let name = h.state().system_fonts.as_ref().unwrap().names()[0].clone();
+    click(&mut h, &name);
+    assert_eq!(h.state().installed_font, name);
+    click(&mut h, "Default font");
+    assert_eq!(h.state().installed_font, "");
+    assert_eq!(h.state().docs[0].text, "hello");
+}
+
+#[test]
+fn missing_saved_font_falls_back_to_default() {
+    let mut h = harness();
+    h.state_mut().font = "No Such Font 123".to_owned();
+    h.run_steps(3);
+    assert_eq!(h.state().font, "");
+    type_text(&mut h, "still works");
+    h.get_by_label("Words: 2");
+}
+
+/// Slow; checks every font on this computer. Run with `cargo test -- --ignored`.
+#[test]
+#[ignore = "slow, depends on the installed fonts"]
+fn every_installed_font_works() {
+    let mut h = harness();
+    type_text(&mut h, "The quick brown fox 123");
+    let names = SystemFonts::load().names().to_vec();
+    for name in &names {
+        println!("{name}");
+        h.state_mut().font.clone_from(name);
+        h.run_steps(2);
+        assert_eq!(&h.state().installed_font, name);
+    }
+    println!("{} fonts", names.len());
+}
+
+#[test]
+fn themes_change_with_the_button_and_in_the_window() {
+    let mut h = harness();
+    for expected in [
+        Theme::Sunset,
+        Theme::Jade,
+        Theme::Dark,
+        Theme::White,
+        Theme::Sky,
+    ] {
+        click(&mut h, "Change theme");
+        assert_eq!(h.state().theme, expected);
+    }
+    click(&mut h, "Menu");
+    click(&mut h, "Appearance…");
+    click(&mut h, "Sunset theme");
+    assert_eq!(h.state().theme, Theme::Sunset);
+}
+
+#[test]
+fn log_time_appends_and_typing_continues_below() {
+    let mut h = harness();
+    type_text(&mut h, "first");
+    click(&mut h, "Log time");
+    type_text(&mut h, "second");
+    assert_eq!(h.state().docs[0].text, "first\n[00:00:00]\nsecond");
+    h.get_by_label("Words: 2");
+}
+
+#[test]
+fn log_time_keeps_cursor_when_editing_above_and_can_be_undone() {
+    let mut h = harness();
+    type_text(&mut h, "text");
+    h.key_press(Key::Home);
+    h.run_steps(3);
+    click(&mut h, "Log time");
+    assert_eq!(h.state().docs[0].text, "text\n[00:00:00]\n");
+    type_text(&mut h, "My ");
+    assert_eq!(h.state().docs[0].text, "My text\n[00:00:00]\n");
+    for _ in 0..2 {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(3);
+    }
+    assert_eq!(h.state().docs[0].text, "text");
+}
+
+#[test]
+fn ctrl_scroll_changes_font_size_within_limits() {
+    let mut h = harness();
+    h.hover_at(egui::pos2(450.0, 300.0));
+    h.run_steps(2);
+    let start = h.state().font_size;
+    h.event(egui::Event::Zoom(1.2));
+    h.run_steps(3);
+    assert!(h.state().font_size > start);
+    for _ in 0..60 {
+        h.event(egui::Event::Zoom(0.7));
+        h.run_steps(1);
+    }
+    assert_eq!(h.state().font_size, *FONT_SIZES.start());
+}
+
+fn press(h: &mut Harness<'static, App>, modifiers: Modifiers, key: Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(3);
+}
+
+#[test]
+fn search_finds_live_and_steps() {
+    let mut h = harness();
+    type_text(&mut h, "cat dog cat");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "ca");
+    h.get_by_label("1 of 2");
+    type_text(&mut h, "t");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_label("2 of 2");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_label("1 of 2");
+    press(&mut h, Modifiers::SHIFT, Key::Enter);
+    h.get_by_label("2 of 2");
+    type_text(&mut h, "x");
+    h.get_by_label("No matches");
+    // Typing went to the search bar, not the document.
+    assert_eq!(h.state().docs[0].text, "cat dog cat");
+    // After closing, typing goes to the document again.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(!h.state().search_open);
+    press(&mut h, Modifiers::NONE, Key::End);
+    type_text(&mut h, "s");
+    assert_eq!(h.state().docs[0].text, "cat dog cats");
+}
+
+#[test]
+fn replace_all_is_one_undo_step() {
+    let mut h = harness();
+    type_text(&mut h, "cat dog cat");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "cat");
+    h.state_mut().search.replacement = "bird".to_owned();
+    click(&mut h, "Replace all");
+    assert_eq!(h.state().docs[0].text, "bird dog bird");
+    h.get_by_label("No matches");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(h.state().docs[0].text, "cat dog cat");
+}
+
+#[test]
+fn replace_one_moves_to_the_next() {
+    let mut h = harness();
+    type_text(&mut h, "a b a b a");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "a");
+    h.state_mut().search.set_anchor(0);
+    h.state_mut().search.replacement = "aa".to_owned();
+    h.run_steps(2);
+    click(&mut h, "Replace");
+    click(&mut h, "Replace");
+    assert_eq!(h.state().docs[0].text, "aa b aa b a");
+}
+
+#[test]
+fn editing_while_searching_keeps_highlights_valid() {
+    let mut h = harness();
+    type_text(&mut h, "Это cat это cat");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "cat");
+    h.state_mut().focus_editor = true;
+    h.run_steps(3);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    type_text(&mut h, "я");
+    h.get_by_label("No matches");
+    type_text(&mut h, " cat");
+    h.get_by_label("1 of 1");
+    click(&mut h, "New tab");
+    h.get_by_label("No matches");
+}
+
+#[test]
+fn half_typed_regex_shows_an_error() {
+    let mut h = harness();
+    type_text(&mut h, "one");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    click(&mut h, "Regex");
+    h.state_mut().search.query = "(on".to_owned();
+    h.run_steps(3);
+    h.get_by_label("unclosed group");
+    h.state_mut().search.query = "(on)e".to_owned();
+    h.run_steps(3);
+    h.get_by_label("1 of 1");
+}
+
+#[test]
+fn copy_matches_puts_all_matches_on_the_clipboard() {
+    let mut h = harness();
+    type_text(&mut h, "cat dog Cat");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "cat");
+    h.get_by_label("Copy matches").click();
+    let mut copied = Vec::new();
+    for _ in 0..4 {
+        h.step();
+        for command in &h.output().platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                copied.push(text.clone());
+            }
+        }
+    }
+    assert_eq!(copied, ["cat\nCat"]);
+    h.get_by_label("Copied");
+}
+
+fn temp(name: &str) -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("tempo-app-{}-{name}", std::process::id()))
+}
+
+#[test]
+fn undo_goes_back_a_few_words_not_everything() {
+    let mut h = harness();
+    // Steady typing for about 15 seconds, without a pause.
+    for _ in 0..60 {
+        h.event(egui::Event::Text("word ".to_owned()));
+        h.input_mut().time = Some(h.input().time.unwrap_or(0.0) + 0.25);
+        h.step();
+    }
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    let left = h.state().docs[0].words();
+    assert!((45..60).contains(&left), "{left} words left");
+}
+
+#[test]
+fn asks_before_overwriting_another_programs_changes() {
+    let path = temp("changed.txt");
+    std::fs::write(&path, "mine").unwrap();
+    let read = || std::fs::read_to_string(&path).unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    h.run_steps(3);
+    type_text(&mut h, "x");
+    std::fs::write(&path, "theirs").unwrap();
+
+    press(&mut h, Modifiers::COMMAND, Key::S);
+    click(&mut h, "Cancel");
+    assert_eq!(read(), "theirs");
+    assert!(h.state().docs[0].is_dirty());
+
+    // Closing the tab asks too, and then really closes it.
+    press(&mut h, Modifiers::COMMAND, Key::W);
+    click(&mut h, "Save");
+    assert_eq!(read(), "theirs");
+    click(&mut h, "Overwrite");
+    assert!(read().contains('x') && read().contains("mine"));
+    assert!(h.state().docs[0].is_pristine());
+    std::fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn quitting_with_a_changed_file_saves_everything_after_yes() {
+    let (a, b) = (temp("quit-a.txt"), temp("quit-b.txt"));
+    let mut h = harness();
+    for path in [&a, &b] {
+        std::fs::write(path, "old").unwrap();
+        h.state_mut().open_path(path);
+        h.run_steps(3);
+        type_text(&mut h, "new");
+    }
+    std::fs::write(&a, "theirs").unwrap();
+    h.state_mut().dialog = Some(Dialog::Quit);
+    h.run_steps(2);
+    click(&mut h, "Save");
+    assert!(!h.state().quitting);
+    click(&mut h, "Overwrite");
+    assert!(h.state().quitting);
+    for path in [&a, &b] {
+        assert!(std::fs::read_to_string(path).unwrap().contains("new"));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn a_file_cannot_end_up_in_two_tabs() {
+    let (a, b) = (temp("two-a.txt"), temp("two-b.txt"));
+    let mut h = harness();
+    for path in [&a, &b] {
+        std::fs::write(path, path.display().to_string()).unwrap();
+        h.state_mut().open_path(path);
+    }
+    assert!(!h.state_mut().save_to(1, &a));
+    assert!(matches!(h.state().dialog, Some(Dialog::Error(_))));
+    assert_eq!(
+        std::fs::read_to_string(&a).unwrap(),
+        a.display().to_string()
+    );
+    h.state_mut().open_path(&a);
+    assert_eq!((h.state().docs.len(), h.state().active), (2, 0));
+    for path in [&a, &b] {
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn text_comes_back_after_a_crash_but_not_after_closing() {
+    let dir = temp("recovery");
+    let _ = std::fs::remove_dir_all(&dir);
+    let start = || App::new(Vec::new(), None, Some(&dir));
+    let ctx = egui::Context::default();
+
+    let mut app = start();
+    assert!(app.dialog.is_none());
+    app.docs[0].text = "precious".to_owned();
+    app.docs[0].text_changed();
+    app.update(&ctx, Instant::now());
+    drop(app); // A crash.
+
+    let mut app = start();
+    assert_eq!(app.dialog, Some(Dialog::Recovered(1)));
+    assert_eq!(app.docs.len(), 1);
+    assert_eq!(app.docs[0].text, "precious");
+    assert!(app.docs[0].is_dirty());
+    drop(app); // Another crash, right after the first.
+
+    app = start();
+    assert_eq!(app.docs[0].text, "precious");
+    eframe::App::on_exit(&mut app, None);
+    assert!(start().dialog.is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn ctrl_f_takes_a_new_selection_while_open() {
+    let mut h = harness();
+    type_text(&mut h, "cat dog");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "cat");
+    h.state_mut().focus_editor = true;
+    h.run_steps(3);
+    press(&mut h, Modifiers::NONE, Key::End);
+    for _ in 0..3 {
+        press(&mut h, Modifiers::SHIFT, Key::ArrowLeft);
+    }
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    assert_eq!(h.state().search.query, "dog");
+    // From the search bar itself, it keeps the query.
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    assert_eq!(h.state().search.query, "dog");
+}
+
+#[test]
+fn counts_selected_words_and_speed() {
+    let mut h = harness();
+    type_text(&mut h, "before ");
+    let start = Instant::now();
+    let ctx = h.ctx.clone();
+    h.state_mut().run(Command::ToggleTimer, &ctx, start, None);
+    type_text(&mut h, "one two three");
+    let app = h.state();
+    assert_eq!(app.speed(start + Duration::from_secs(5)), None);
+    // Only the three words written since the start count.
+    assert_eq!(app.speed(start + Duration::from_secs(30)), Some(6));
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    assert_eq!(h.state().selected_words(&ctx), 4);
+}
+
+#[test]
+fn line_length_follows_the_setting() {
+    let mut h = harness();
+    let widest = |h: &mut Harness<'static, App>| {
+        h.run_steps(3);
+        let id = editor_id(&h.state().docs[0]);
+        h.ctx.read_response(id).unwrap().rect.width()
+    };
+    h.state_mut().text_width = 40;
+    let narrow = widest(&mut h);
+    h.state_mut().text_width = 60;
+    let wide = widest(&mut h);
+    assert!((wide / narrow - 1.5).abs() < 0.05, "{narrow} {wide}");
+    h.state_mut().full_width = true;
+    assert!(widest(&mut h) > 780.0);
+}
+
+#[test]
+fn a_remembered_font_file_is_enough() {
+    let mut h = harness();
+    let fonts = SystemFonts::load();
+    let name = fonts.names()[0].clone();
+    let file = fonts.install(&h.ctx, &name).unwrap();
+    h.state_mut().font.clone_from(&name);
+    h.state_mut().font_file = Some(file.clone());
+    h.run_steps(3);
+    assert_eq!(h.state().installed_font, name);
+    assert!(h.state().system_fonts.is_none(), "read all fonts");
+    // A file that is gone: falls back to searching all fonts.
+    h.state_mut().installed_font.clear();
+    h.state_mut().font_file = Some(temp("no-such-font.ttf"));
+    h.run_steps(3);
+    assert_eq!(h.state().font_file, Some(file));
+}
+
+/// Position and size of the text box.
+fn editor_rect(h: &mut Harness<'static, App>) -> egui::Rect {
+    h.run_steps(3);
+    let id = editor_id(&h.state().docs[0]);
+    h.ctx.read_response(id).unwrap().rect
+}
+
+#[test]
+fn wrapping_can_be_turned_off() {
+    let mut h = harness();
+    type_text(&mut h, &"many words in one line ".repeat(30));
+    let wrapped = editor_rect(&mut h);
+    press(&mut h, Modifiers::ALT, Key::Z);
+    assert!(!h.state().wrap);
+    let long = editor_rect(&mut h);
+    assert!(long.width() > 2000.0 && wrapped.width() < 900.0);
+    // The cursor is at the end of the line, so the view has moved there.
+    assert!(long.left() < 0.0, "{long}");
+    press(&mut h, Modifiers::ALT, Key::Z);
+    h.run_steps(5);
+    assert_eq!(editor_rect(&mut h), wrapped);
+    assert!(!h.state().docs[0].text.contains('Z'));
+}
+
+#[test]
+fn line_numbers_make_room_and_count_lines_not_rows() {
+    let mut h = harness();
+    type_text(&mut h, "one\n\nthree\n");
+    let without = editor_rect(&mut h);
+    press(&mut h, Modifiers::COMMAND, Key::L);
+    assert!(h.state().line_numbers);
+    assert!(editor_rect(&mut h).left() > without.left());
+
+    let galley = h.ctx.fonts_mut(|f| {
+        let long = "word ".repeat(50);
+        let font = egui::FontId::proportional(18.0);
+        f.layout(
+            format!("{long}\n\nthird\n"),
+            font,
+            egui::Color32::BLACK,
+            200.0,
+        )
+    });
+    assert!(galley.rows.len() > 6);
+    let lines: Vec<_> = view::numbered_rows(&galley.rows, 100.0).collect();
+    assert_eq!(lines.iter().map(|l| l.0).collect::<Vec<_>>(), [1, 2, 3, 4]);
+    assert_eq!(lines[0].1.min, 100.0);
+    assert!(lines[0].1.span() > 5.0 * lines[1].1.span());
+}
+
+#[test]
+fn zen_mode_hides_the_bars_until_the_mouse_reaches_them() {
+    let mut h = harness();
+    let bars = |h: &Harness<'static, App>| {
+        let there = |name| h.query_by_label(name).is_some();
+        (there("Change theme"), there("Menu"))
+    };
+    let mouse = |h: &mut Harness<'static, App>, y| {
+        h.event(egui::Event::PointerMoved(egui::pos2(450.0, y)));
+        h.run_steps(20);
+    };
+    assert_eq!(bars(&h), (true, true));
+    press(&mut h, Modifiers::NONE, Key::F12);
+    mouse(&mut h, 350.0);
+    assert_eq!(bars(&h), (false, false));
+    type_text(&mut h, "still writing");
+    assert_eq!(h.state().docs[0].text, "still writing");
+    mouse(&mut h, 3.0);
+    assert_eq!(bars(&h), (true, false));
+    mouse(&mut h, 695.0);
+    assert_eq!(bars(&h), (false, true));
+    // Moving within the bar keeps it, and it works.
+    mouse(&mut h, 630.0);
+    click(&mut h, "Start");
+    assert!(h.state().timer.is_running());
+    mouse(&mut h, 350.0);
+    assert_eq!(bars(&h), (false, false));
+    // Esc closes the search bar first.
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().zen);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(bars(&h), (true, true));
+}
+
+#[test]
+fn each_wheel_step_glides_three_lines() {
+    for x in [450.0, 20.0] {
+        for wrap in [true, false] {
+            let mut h = harness_with_step(1.0 / 60.0);
+            h.state_mut().wrap = wrap;
+            h.state_mut().docs[0].text = "line\n".repeat(200);
+            let top = editor_rect(&mut h).top();
+            h.event(egui::Event::PointerMoved(egui::pos2(x, 300.0)));
+            h.step();
+            // Four quick steps, still moving when the next one comes.
+            for _ in 0..4 {
+                h.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, -1.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: Modifiers::NONE,
+                });
+                h.run_steps(5);
+            }
+            h.step();
+            // The movement finishes, even without the mouse.
+            h.event(egui::Event::PointerGone);
+            let id = editor_id(&h.state().docs[0]);
+            let mut moved = vec![];
+            for _ in 0..80 {
+                h.step();
+                moved.push(top - h.ctx.read_response(id).unwrap().rect.top());
+            }
+            let font = fonts::editor(&h.ctx, "", 18.0);
+            let lines = 4.0 * 3.0 * h.ctx.fonts_mut(|f| f.row_height(&font));
+            let end = *moved.last().unwrap();
+            assert!(
+                (end - lines).abs() < 1.5,
+                "x {x}, wrap {wrap}: {end}, not {lines}"
+            );
+            assert!(moved.is_sorted(), "went back: {moved:?}");
+            assert!(
+                moved
+                    .iter()
+                    .filter(|m| **m > 1.0 && **m < end - 1.0)
+                    .count()
+                    >= 3
+            );
+        }
+    }
+}
+
+#[test]
+fn pomodoro_ends_with_a_tomato_where_it_was_started() {
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    let mut app = App::new(Vec::new(), None, None);
+    app.docs[0].text = "half a wo".to_owned();
+    app.docs[0].text_changed();
+    let id = editor_id(&app.docs[0]);
+    let mut state = TextEditState::default();
+    let cursor = Some(CCursorRange::one(CCursor::new(9)));
+    state.cursor.set_char_range(cursor);
+    state.store(&ctx, id);
+
+    app.run(Command::StartPomodoro, &ctx, start, None);
+    app.new_tab();
+    app.update(&ctx, start + Duration::from_secs(25 * 60 - 1));
+    assert_eq!(app.docs[0].text, "half a wo");
+    app.update(&ctx, start + Duration::from_secs(25 * 60));
+    app.update(&ctx, start + Duration::from_secs(25 * 60 + 1));
+    assert_eq!(app.docs[0].text, "half a wo\n🍅");
+    assert_eq!(app.docs[1].text, "");
+    // Typing goes on in the middle of the word.
+    let state = TextEditState::load(&ctx, id).unwrap();
+    assert_eq!(state.cursor.char_range(), cursor);
+}
+
+#[test]
+fn pomodoro_button_does_not_interrupt_another_timer() {
+    let mut h = harness();
+    click(&mut h, "Start");
+    click(&mut h, "Pomodoro");
+    assert!(!h.state().timer.is_pomodoro());
+    click(&mut h, "Reset");
+    click(&mut h, "Pomodoro");
+    assert!(h.state().timer.is_pomodoro() && h.state().timer.is_running());
+}
+
+#[test]
+fn countdown_length_can_be_typed_in_seconds() {
+    let mut h = harness();
+    click(&mut h, "Count up");
+    click(&mut h, "Count down");
+    h.get_by_role(egui::accesskit::Role::SpinButton).click();
+    h.run_steps(3);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    type_text(&mut h, "27s");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().timer.target_seconds(), 27);
+}
+
+#[test]
+fn counting_up_can_have_a_fixed_time() {
+    let mut h = harness();
+    click(&mut h, "Count up");
+    h.get_by_role(egui::accesskit::Role::SpinButton).click();
+    h.run_steps(3);
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    type_text(&mut h, "5m");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().timer.limit_seconds(), 300);
+    assert_eq!(h.state().timer.mode(), crate::timer::Mode::CountUp);
+    click(&mut h, "40");
+    assert_eq!(h.state().timer.limit_seconds(), 2400);
+    click(&mut h, "No end");
+    assert_eq!(h.state().timer.limit_seconds(), 0);
+}
+
+#[test]
+fn log_time_and_zen_mode_have_shortcuts() {
+    let mut h = harness();
+    type_text(&mut h, "first");
+    press(&mut h, Modifiers::COMMAND, Key::P);
+    assert_eq!(h.state().docs[0].text, "first\n[00:00:00]\n");
+    press(&mut h, CTRL_SHIFT, Key::F);
+    assert!(h.state().zen && !h.state().search_open);
+    press(&mut h, CTRL_SHIFT, Key::F);
+    assert!(!h.state().zen);
+}
+
+fn text_box(h: &Harness<'static, App>, index: usize) -> egui::Rect {
+    let id = editor_id(&h.state().docs[index]);
+    h.ctx.read_response(id).unwrap().rect
+}
+
+fn click_at(h: &mut Harness<'static, App>, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn split_view_writes_in_the_pane_that_was_clicked() {
+    let mut h = harness();
+    type_text(&mut h, "left");
+    press(&mut h, Modifiers::ALT, Key::V);
+    // With only one document, the other pane gets a new one.
+    assert_eq!((h.state().docs.len(), h.state().active), (2, 0));
+    let (left, right) = (text_box(&h, 0), text_box(&h, 1));
+    assert!(left.right() < right.left() && left.top() == right.top());
+    type_text(&mut h, " side");
+    click_at(&mut h, right.center());
+    type_text(&mut h, "one two three");
+    h.get_by_label("Words: 3");
+    press(&mut h, Modifiers::COMMAND, Key::E);
+    type_text(&mut h, "s");
+    h.get_by_label("Words: 2");
+    let texts: Vec<_> = h.state().docs.iter().map(|d| d.text.clone()).collect();
+    assert_eq!(texts, ["left sides", "one two three"]);
+    // The panes stayed where they were.
+    assert_eq!((text_box(&h, 0), text_box(&h, 1)), (left, right));
+    // Undo and Log time only change the active document.
+    press(&mut h, Modifiers::COMMAND, Key::P);
+    assert_eq!(h.state().docs[0].text, "left sides\n[00:00:00]\n");
+    assert_eq!(h.state().docs[1].text, "one two three");
+
+    press(&mut h, Modifiers::ALT, Key::H);
+    assert!(text_box(&h, 0).bottom() < text_box(&h, 1).top());
+    press(&mut h, Modifiers::ALT, Key::H);
+    assert!(h.state().split.is_none());
+    assert_eq!((h.state().docs.len(), h.state().active), (2, 0));
+}
+
+#[test]
+fn shortcuts_with_alt_do_not_type_their_letter() {
+    let mut h = harness();
+    type_text(&mut h, "text");
+    for (key, letter) in [(Key::V, "v"), (Key::H, "h"), (Key::Z, "z")] {
+        // What really arrives from Windows, in one frame, unlike with `press`. The last letter was typed
+        // right after the shortcut, and has to stay.
+        let events = &mut h.input_mut().events;
+        events.push(egui::Event::Key {
+            key,
+            physical_key: Some(key),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::ALT,
+        });
+        events.push(egui::Event::Text(letter.to_owned()));
+        events.push(egui::Event::Text("!".to_owned()));
+        h.run_steps(3);
+    }
+    assert_eq!(h.state().docs[0].text, "text!!!");
+    assert!(!h.state().wrap);
+    assert_eq!(h.state().split.unwrap().direction, Direction::Stacked);
+}
+
+#[test]
+fn search_in_split_view_follows_the_active_pane() {
+    let mut h = harness();
+    type_text(&mut h, "cat cat");
+    press(&mut h, Modifiers::ALT, Key::V);
+    press(&mut h, Modifiers::COMMAND, Key::E);
+    type_text(&mut h, "cat");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    type_text(&mut h, "cat");
+    h.get_by_label("1 of 1");
+    let left = text_box(&h, 0).center();
+    click_at(&mut h, left);
+    assert_eq!((h.state().active, h.state().search.matches().len()), (0, 2));
+}
+
+#[test]
+fn tabs_and_split_view_never_show_a_document_twice() {
+    let mut h = harness();
+    for _ in 0..2 {
+        press(&mut h, Modifiers::COMMAND, Key::N);
+    }
+    let shown = |h: &Harness<'static, App>| {
+        let app = h.state();
+        let split = app.split.unwrap();
+        let active = app.docs[app.active].id;
+        assert!(app.docs.iter().any(|d| d.id == split.other));
+        assert_ne!(active, split.other);
+        if split.second {
+            (split.other, active)
+        } else {
+            (active, split.other)
+        }
+    };
+    click(&mut h, "doc 01.md");
+    press(&mut h, Modifiers::ALT, Key::V);
+    assert_eq!(shown(&h), (1, 2));
+    // The one in the other pane: goes there.
+    press(&mut h, Modifiers::COMMAND, Key::Tab);
+    assert_eq!((shown(&h), h.state().active), ((1, 2), 1));
+    // One that is not on screen: replaces the active one.
+    press(&mut h, Modifiers::COMMAND, Key::Tab);
+    assert_eq!((shown(&h), h.state().active), ((1, 3), 2));
+    // Closing the active one, and then the other one.
+    press(&mut h, Modifiers::COMMAND, Key::W);
+    assert_eq!(shown(&h), (1, 2));
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    assert_eq!(shown(&h), (1, 4));
+    click(&mut h, "Close doc 01.md");
+    assert_eq!((shown(&h), h.state().active), ((2, 4), 1));
+    // Only one is left.
+    click(&mut h, "Close doc 02.md");
+    assert!(h.state().split.is_none());
+    assert_eq!((h.state().docs.len(), h.state().active), (1, 0));
+    // Closing the active one of two leaves the other.
+    press(&mut h, Modifiers::ALT, Key::V);
+    press(&mut h, Modifiers::COMMAND, Key::W);
+    assert!(h.state().split.is_none());
+    type_text(&mut h, "still works");
+    assert_eq!(h.state().docs[0].text, "still works");
+}
+
+#[test]
+fn panes_scroll_on_their_own_and_keep_their_place() {
+    let mut h = harness_with_step(1.0 / 60.0);
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    for doc in &mut h.state_mut().docs {
+        doc.text = "line\n".repeat(200);
+        doc.text_changed();
+    }
+    press(&mut h, Modifiers::ALT, Key::V);
+    h.run_steps(3);
+    // The second document is active, and so in the first pane.
+    let start = (text_box(&h, 0), text_box(&h, 1));
+    assert!(start.1.right() < start.0.left());
+    h.event(egui::Event::PointerMoved(egui::pos2(
+        start.0.center().x,
+        300.0,
+    )));
+    h.step();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Line,
+        delta: egui::vec2(0.0, -4.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(60);
+    let moved = start.0.top() - text_box(&h, 0).top();
+    assert!(moved > 100.0, "{moved}");
+    assert_eq!(text_box(&h, 1).top(), start.1.top());
+    // Scrolling doesn't change the active pane, but Ctrl+E does. It scrolls nothing.
+    assert_eq!(h.state().active, 1);
+    press(&mut h, Modifiers::COMMAND, Key::E);
+    h.run_steps(20);
+    assert_eq!(h.state().active, 0);
+    assert_eq!(start.0.top() - text_box(&h, 0).top(), moved);
+    // Neither does closing the split view, apart from the space for the name.
+    press(&mut h, Modifiers::ALT, Key::V);
+    h.run_steps(20);
+    let after = start.0.top() - text_box(&h, 0).top();
+    assert!((after - moved).abs() < 15.0, "{after}, not {moved}");
+}
+
+#[test]
+fn divider_resizes_the_panes_and_zen_mode_shows_one() {
+    let mut h = harness();
+    press(&mut h, Modifiers::ALT, Key::V);
+    let before = text_box(&h, 0).width();
+    let from = h.get_by_label("Resize panes").rect().center();
+    h.event(egui::Event::PointerMoved(from));
+    h.step();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    h.event(button(from, true));
+    h.step();
+    for x in [20.0, 60.0, 100.0] {
+        h.event(egui::Event::PointerMoved(from + egui::vec2(x, 0.0)));
+        h.step();
+    }
+    h.event(button(from + egui::vec2(100.0, 0.0), false));
+    h.run_steps(3);
+    let wider = text_box(&h, 0).width() - before;
+    assert!((wider - 100.0).abs() < 3.0, "{wider}");
+    // Never too small to use.
+    h.state_mut().split.as_mut().unwrap().ratio = 0.0;
+    h.state_mut().line_numbers = true;
+    h.run_steps(3);
+    assert!(text_box(&h, 0).width() > 80.0);
+
+    press(&mut h, Modifiers::NONE, Key::F12);
+    assert!(text_box(&h, 0).width() > 500.0);
+    press(&mut h, Modifiers::NONE, Key::F12);
+    assert!(h.state().split.is_some() && text_box(&h, 0).width() < 300.0);
+}
+
+#[test]
+fn page_keys_move_the_cursor_and_the_view() {
+    let mut h = harness();
+    // Every third line is empty, which must not lose the column.
+    let line = |i: usize| if i.is_multiple_of(3) { "" } else { "some text" };
+    h.state_mut().docs[0].text = (0..200).map(|i| format!("{}\n", line(i))).collect();
+    let top = editor_rect(&mut h).top();
+    let id = editor_id(&h.state().docs[0]);
+    let range = |h: &Harness<'static, App>| {
+        let state = TextEditState::load(&h.ctx, id).unwrap();
+        state.cursor.char_range().unwrap()
+    };
+    // The start of the second line, then five letters in.
+    press(&mut h, Modifiers::COMMAND, Key::Home);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    for _ in 0..5 {
+        press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    }
+    let start = range(&h).primary;
+    let place = |h: &Harness<'static, App>| {
+        let text = &h.state().docs[0].text;
+        let before = &text[..byte_offset(text, range(h).primary)];
+        let line = before.matches('\n').count();
+        (line, before.len() - before.rfind('\n').map_or(0, |i| i + 1))
+    };
+    assert_eq!(place(&h), (1, 5));
+
+    press(&mut h, Modifiers::NONE, Key::PageDown);
+    h.run_steps(10);
+    let (line, _) = place(&h);
+    assert!((12..40).contains(&line), "{line}");
+    let moved = top - editor_rect(&mut h).top();
+    let font = fonts::editor(&h.ctx, "", 18.0);
+    let row = h.ctx.fonts_mut(|f| f.row_height(&font));
+    assert!((moved - (line - 1) as f32 * row).abs() < 2.0, "{moved}");
+
+    press(&mut h, Modifiers::NONE, Key::PageUp);
+    h.run_steps(10);
+    assert_eq!(range(&h).primary, start);
+    assert!((editor_rect(&mut h).top() - top).abs() < 2.0);
+
+    press(&mut h, Modifiers::SHIFT, Key::PageDown);
+    assert_eq!(range(&h).secondary, start);
+    assert!(h.state().selected_words(&h.ctx) > 10);
+    // Past the end is the end.
+    for _ in 0..30 {
+        press(&mut h, Modifiers::NONE, Key::PageDown);
+    }
+    assert_eq!(place(&h), (200, 0));
+}
+
+#[test]
+fn motion_window_changes_scrolling_and_the_cursor() {
+    let mut h = harness();
+    click(&mut h, "Menu");
+    click(&mut h, "Motion…");
+    assert!(h.query_all_by_label("Soft stop").next().is_some());
+    h.state_mut().motion.stop = 95.0;
+    h.state_mut().motion.cursor_ms = 0.0;
+    h.run_steps(3);
+    click(&mut h, "Default motion");
+    assert_eq!(h.state().motion, Motion::default());
+}
+
+#[test]
+fn an_opened_file_starts_at_the_top() {
+    let path = temp("start.txt");
+    std::fs::write(&path, "text\n".repeat(200)).unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    let top = editor_rect(&mut h).top();
+    type_text(&mut h, "x");
+    assert!(h.state().docs[0].text.starts_with("xtext"));
+    assert_eq!(editor_rect(&mut h).top(), top);
+    std::fs::remove_file(&path).unwrap();
+}

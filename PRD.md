@@ -176,6 +176,7 @@ Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in
 | `src/motion.rs` | Settings for scrolling and the cursor |
 | `src/fonts.rs` | Interface, icon and installed fonts |
 | `src/theme.rs` | Theme colours |
+| `.cargo/config.toml` | Builds the C++ runtime into the program, so it starts on any computer |
 | `build.rs` | Puts the icon into the program file |
 | `assets/` | Icon files and the script that draws them (needs Python with Pillow) |
 
@@ -187,7 +188,7 @@ Needs Rust (stable, MSVC) and the Microsoft C++ Build Tools. Run in the project 
 cargo build --release
 ```
 
-The result is `~\.cache\cargo_target\tempo_writer\release\TempoWriter.exe`, outside the vault so that Syncthing does not copy the build files (set in `.cargo/config.toml`).
+The result is `target\release\TempoWriter.exe`. To put build files somewhere else, set `target-dir` in `.cargo/local.toml`, which is not in Git.
 
 ```powershell
 cargo test

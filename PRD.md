@@ -12,24 +12,9 @@
 
 ## 1. Purpose
 
-A simple text editor with a live word count, writing timer, split view and zen mode.
+A simple text editor with a live word count, writing timer, split view and zen mode, with robust find and replace options.
 
-It was made to practice writing for qualification exams such as IELTS and GRE. These tests give a fixed time, and IELTS also sets a minimum number of words. Ordinary editors show neither the time nor the count while you write, and they correct mistakes that the exam won't. TempoWriter keeps both in view and never checks spelling or grammar.
-
-## 2. Who it is for
-
-Mainly people practicing for a timed writing exam. It also suits anyone who writes in timed sessions, or drafts from an outline.
-
-| Situation | How the app helps |
-|---|---|
-| Practice under exam conditions | Count down from the task's time, with a word goal. For example, IELTS Task 2 suggests 40 minutes and asks for at least 250 words |
-| Find out how long a piece takes | Count up, with or without a set end |
-| Track progress | Log the time after the plan, the draft and the review. The times stay in the text |
-| Draft from an outline | Split view, with the outline beside the draft |
-| Revise a draft | Find and replace with plain text, wildcards or regular expressions |
-| Stay focused | Zen mode, or a 25-minute pomodoro |
-
-## 3. Goals
+## 2. Goals
 
 - Keep the word count and timer in view while writing.
 - Start, pause, reset and log the timer without leaving the keyboard.
@@ -38,9 +23,9 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - Never lose text without asking first, even after a crash.
 - Leave mistakes to the writer: no spelling, grammar or autocorrect functions.
 
-## 4. Features
+## 3. Features
 
-### 4.1 Timer
+### 3.1 Timer
 - Start, Pause, Resume and Reset, in the status bar.
 - **Count down** from a set time. When it is over, the app shows "Time's up!", flashes the taskbar button and plays a sound. The sound can be turned off.
 - **Count up** from zero, until stopped or until a set time. A set time ends the same way as a countdown.
@@ -50,7 +35,7 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - Keeps correct time while the window is minimized.
 - The status bar also shows the clock.
 
-### 4.2 Word count
+### 3.2 Word count
 - Shown in the status bar and updated while typing.
 - Words are separated by spaces or line breaks.
 - Standalone punctuation and logged times are not counted.
@@ -58,7 +43,7 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - **Word goal:** shows "180 / 250 words" and a progress line. Click the word count to set it, or to see details.
 - **Speed:** words per minute while the timer runs, after the first ten seconds. Deleted words are subtracted, and words pasted while the timer runs count too. In a narrow window, it is only in the details.
 
-### 4.3 Split view
+### 3.3 Split view
 - Shows two documents at once, such as an outline next to a draft, side by side or stacked. Turned on in the menu or with a shortcut, and off the same way.
 - The other pane shows the next tab. If there is only one tab, it gets a new document.
 - Click a pane to write in it. Word count, search, Log time and saving belong to that pane, which has a dot before its name.
@@ -68,7 +53,7 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - Each pane scrolls on its own. Zen mode shows only the active one.
 - Always off at start.
 
-### 4.4 Find and replace
+### 3.4 Find and replace
 - Opens as a bar docked below the title bar, filled in with the selected text. Pressing Ctrl+F again with other text selected searches for that.
 - Matches are highlighted while typing, with the current one in a different colour, and counted ("2 of 12").
 - Three modes:
@@ -86,7 +71,7 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - An incomplete regex shows a short message instead of failing.
 - In split view, searches the active pane.
 
-### 4.5 Editor
+### 3.5 Editor
 - Plain text editing with undo and redo. One undo takes back about two seconds of typing, not everything.
 - Text sits in a centred column. Its width is set in characters per line (40 to 140, normally 75), or it uses the full window.
 - **Line wrapping** can be turned off. Long lines then run past the edge, with a scroll bar below, and the text uses the full window width.
@@ -97,7 +82,7 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - A file opens with the cursor at the start.
 - Characters missing from the chosen font, such as Bangla, are shown with a Windows font.
 
-### 4.6 Files and tabs
+### 3.6 Files and tabs
 - Opens and saves `.txt` and `.md` files. Markdown is shown as plain text, not rendered.
 - New documents are called `doc 01.md`, `doc 02.md` and so on until they are saved.
 - Several files can be open at once, as tabs at the bottom. Each tab has its own undo history.
@@ -111,7 +96,7 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - Refuses files that are not UTF-8 text, so they cannot be damaged by saving.
 - Files can be passed on the command line, so "Open with" works.
 
-### 4.7 Appearance
+### 3.7 Appearance
 - Modern look: floating rounded bars, icons, soft shadows and the Windows interface font.
 - Five themes, switched with the sun button left of minimize, or in the Appearance window:
 
@@ -131,10 +116,10 @@ Mainly people practicing for a timed writing exam. It also suits anyone who writ
 - **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
 - Own title bar and app icon.
 
-### 4.8 Remembered between runs
+### 3.8 Remembered between runs
 Theme, font, text size, line length, wrapping, line numbers, motion, word goal, sound, and window position and size. Stored in `%APPDATA%\Tempo Write`.
 
-## 5. Keyboard shortcuts
+## 4. Keyboard shortcuts
 
 | Shortcut | Action |
 |---|---|
@@ -160,7 +145,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Ctrl+scroll | Text size |
 | Shift+scroll | Move sideways, with wrapping off |
 
-## 6. Known limits
+## 5. Known limits
 
 - A crash can lose the last five seconds or so of typing.
 - Changes by other programs are noticed when saving, not at the moment they happen.
@@ -171,7 +156,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 - Only about 5,000 matches around the current one are highlighted. Counting, copying and replacing cover all matches.
 - The program is not digitally signed, so Windows may show a warning on other computers.
 
-## 7. Not included
+## 6. Not included
 
 - Spelling or grammar checking, by design.
 - Anything online: accounts, sync or updates. New versions are downloaded from GitHub.
@@ -180,7 +165,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 - Markdown rendering.
 - Rich text, images, printing or PDF export.
 
-## 8. Technical overview
+## 7. Technical overview
 
 Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in about a quarter of a second and uses about 125 MB of memory.
 
@@ -226,7 +211,7 @@ A slower test that tries every installed font:
 cargo test -- --ignored
 ```
 
-## 9. Future ideas
+## 8. Future ideas
 
 Nothing is planned at the moment. These are not agreed or started:
 

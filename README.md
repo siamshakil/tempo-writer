@@ -6,12 +6,13 @@ Simple text editor with a live word count, writing timer, split view and zen mod
 
 ## Why I made it
 
-I developed this to practice writing for qualification exams (IELTS, GRE etc.). Those are written against the clock, so the timer and word count are always in view, and the app never checks or corrects your spelling or grammar.
+I developed this to practice writing, take quick notes and do quick time logging in a simple setting.
 
-- **Count down** to practice under exam conditions. 20, 40 and 60 minutes are one click away, or type any time you like.
-- **Count up** to see how long a piece really takes. It can also stop at a set time.
-- **Log time** (Ctrl+P) adds the timer's time, such as `[00:18:42]`, at the end of your text. Log it after the plan, the draft and the review, and you can track where your time goes. Logged times don't count as words.
-- **Pomodoro**, kept to the bare minimum: click the tomato for 25 minutes of writing. When the time is up, a 🍅 is added below your text.
+If you are preparing for qualification exams like IELTS or GRE, this might help you.
+
+**Log time** (Ctrl+P) adds the timer's time, such as `[00:18:42]`, at the end of your text. Log it after the plan, the draft and the review, and you can track where your time goes. Logged times don't count as words.
+
+**Pomodoro**, kept to the bare minimum: click the tomato for 25 minutes of writing. When the time is up, a 🍅 is added below your text.
 
 ## Work on two notes at once
 
@@ -41,6 +42,7 @@ The screenshot shows a regex that flips the dialogue tags in a story:
 ## More features
 
 - **No internet connection required:** nothing to sign in to, and your text stays on your computer.
+- **Timer:** count up or count down, with or without a set time when counting up.
 - **Word goal:** set a target, such as 250 words, and see your progress and words per minute.
 - **Zen mode:** nothing on screen but your text.
 - **Five themes:** Sky, Sunset, Jade, Dark and White, with any installed font.
@@ -71,7 +73,7 @@ It needs 64-bit Windows 10 or 11, and has been tested on Windows 11.
 | Ctrl+F | Find and replace |
 | Ctrl+scroll | Text size |
 
-All shortcuts are in the [product document](PRD.md#5-keyboard-shortcuts), along with every feature and the known limits.
+All shortcuts are in the [product document](PRD.md#4-keyboard-shortcuts), along with every feature and the known limits.
 
 ## Build from source
 

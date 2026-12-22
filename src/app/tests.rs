@@ -170,6 +170,7 @@ fn themes_change_with_the_button_and_in_the_window() {
 fn log_time_appends_and_typing_continues_below() {
     let mut h = harness();
     type_text(&mut h, "first");
+    click(&mut h, "Start");
     click(&mut h, "Log time");
     type_text(&mut h, "second");
     assert_eq!(h.state().docs[0].text, "first\n[00:00:00]\nsecond");
@@ -179,6 +180,9 @@ fn log_time_appends_and_typing_continues_below() {
 #[test]
 fn log_time_keeps_cursor_when_editing_above_and_can_be_undone() {
     let mut h = harness();
+    click(&mut h, "Start");
+    h.state_mut().focus_editor = true;
+    h.run_steps(3);
     type_text(&mut h, "text");
     h.key_press(Key::Home);
     h.run_steps(3);
@@ -712,12 +716,140 @@ fn counting_up_can_have_a_fixed_time() {
 fn log_time_and_zen_mode_have_shortcuts() {
     let mut h = harness();
     type_text(&mut h, "first");
+    press(&mut h, Modifiers::NONE, Key::F5);
     press(&mut h, Modifiers::COMMAND, Key::P);
     assert_eq!(h.state().docs[0].text, "first\n[00:00:00]\n");
-    press(&mut h, CTRL_SHIFT, Key::F);
-    assert!(h.state().zen && !h.state().search_open);
-    press(&mut h, CTRL_SHIFT, Key::F);
+    press(&mut h, CTRL_SHIFT, Key::Z);
+    assert!(h.state().zen);
+    // Not a redo or undo.
+    assert_eq!(h.state().docs[0].text, "first\n[00:00:00]\n");
+    press(&mut h, CTRL_SHIFT, Key::Z);
     assert!(!h.state().zen);
+}
+
+#[test]
+fn logs_show_the_time_since_the_last_one() {
+    let ctx = egui::Context::default();
+    let start = Instant::now();
+    let at = |seconds| start + Duration::from_secs(seconds);
+    let mut app = App::new(Vec::new(), None, None);
+    let log = |app: &mut App, seconds| app.run(Command::LogTime, &ctx, at(seconds), None);
+    app.run(Command::ToggleTimer, &ctx, start, None);
+    for seconds in [0, 30, 120] {
+        log(&mut app, seconds);
+    }
+    let text = "[00:00:00]\n[00:00:30] +30s\n[00:02:00] +1m 30s\n";
+    assert_eq!(app.docs[0].text, text);
+    assert_eq!(app.docs[0].words(), 0);
+
+    // A deleted log doesn't count, and another document has its own.
+    app.docs[0].text = "[00:00:00]\n[00:00:30] +30s\n".to_owned();
+    log(&mut app, 150);
+    assert!(app.docs[0].text.ends_with("\n[00:02:30] +2m\n"));
+    app.new_tab();
+    log(&mut app, 160);
+    assert_eq!(app.docs[1].text, "[00:02:40]\n");
+
+    // Still the timer's time while paused. A new run starts afresh.
+    app.run(Command::ToggleTimer, &ctx, at(170), None);
+    log(&mut app, 500);
+    assert!(app.docs[1].text.ends_with("\n[00:02:50] +10s\n"));
+    app.run(Command::ResetTimer, &ctx, at(500), None);
+    app.run(Command::ToggleTimer, &ctx, at(500), None);
+    log(&mut app, 505);
+    assert!(app.docs[1].text.ends_with("\n[00:00:05]\n"));
+
+    // Counting down: the time left, and the time that passed.
+    app.run(Command::ResetTimer, &ctx, at(600), None);
+    app.timer.set_mode(crate::timer::Mode::CountDown);
+    app.timer.set_target_seconds(60);
+    app.run(Command::ToggleTimer, &ctx, at(600), None);
+    log(&mut app, 610);
+    log(&mut app, 625);
+    assert!(
+        app.docs[1]
+            .text
+            .ends_with("\n[00:00:50]\n[00:00:35] +15s\n")
+    );
+}
+
+#[test]
+fn without_a_timer_the_clock_is_logged() {
+    let mut h = harness();
+    type_text(&mut h, "text");
+    let before = clock();
+    press(&mut h, Modifiers::COMMAND, Key::P);
+    let options = [before, clock()].map(|time| format!("text\n[{time}]\n"));
+    assert!(options.contains(&h.state().docs[0].text));
+    h.get_by_label("Words: 1");
+}
+
+#[test]
+fn the_menu_fits_in_the_smallest_window() {
+    let mut h = harness();
+    h.set_size(egui::vec2(770.0, 520.0));
+    h.run_steps(3);
+    click(&mut h, "Menu");
+    for item in ["New", "Zen mode"] {
+        let rect = h.get_by_label(item).rect();
+        assert!(rect.top() >= 0.0 && rect.bottom() <= 520.0, "{item} {rect}");
+    }
+}
+
+fn double_click(h: &mut Harness<'static, App>, label: &str) {
+    let pos = h.get_by_label(label).rect().center();
+    h.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false, true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn tabs_can_be_renamed_with_a_double_click_or_from_the_menu() {
+    // Fast enough for a double-click.
+    let mut h = harness_with_step(0.05);
+    type_text(&mut h, "text");
+    click(&mut h, "New tab");
+    double_click(&mut h, "doc 01.md*");
+    assert_eq!(h.state().active, 0);
+    type_text(&mut h, "essay");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_label("essay.md*");
+    // Typing goes on in the text.
+    type_text(&mut h, " more");
+    assert!(h.state().docs[0].text.contains(" more"));
+
+    // Esc keeps the old name, and does nothing else.
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    click(&mut h, "Menu");
+    click(&mut h, "Rename…");
+    type_text(&mut h, "wrong");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    h.get_by_label("essay.md*");
+    assert!(h.state().rename.is_none() && h.state().search_open);
+
+    // A shortcut takes the name first.
+    click(&mut h, "Menu");
+    click(&mut h, "Rename…");
+    type_text(&mut h, "letter");
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    assert_eq!(h.state().docs[0].name(), "letter.md");
+
+    // A name that is not possible.
+    click(&mut h, "Menu");
+    click(&mut h, "Rename…");
+    type_text(&mut h, "a/b");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(matches!(h.state().dialog, Some(Dialog::Error(_))));
+    click(&mut h, "OK");
+    assert_eq!(h.state().docs[2].name(), "doc 03.md");
+    assert!(h.state().docs[2].text.is_empty());
 }
 
 fn text_box(h: &Harness<'static, App>, index: usize) -> egui::Rect {
@@ -758,6 +890,7 @@ fn split_view_writes_in_the_pane_that_was_clicked() {
     h.get_by_label("Words: 2");
     let texts: Vec<_> = h.state().docs.iter().map(|d| d.text.clone()).collect();
     assert_eq!(texts, ["left sides", "one two three"]);
+    press(&mut h, Modifiers::NONE, Key::F5);
     // The panes stayed where they were.
     assert_eq!((text_box(&h, 0), text_box(&h, 1)), (left, right));
     // Undo and Log time only change the active document.

@@ -16,6 +16,8 @@ pub struct Document {
     pub path: Option<PathBuf>,
     pub text: String,
     untitled_name: String,
+    /// Whether the user chose `untitled_name`.
+    named: bool,
     saved_text: String,
     crlf: bool,
     bom: bool,
@@ -34,6 +36,7 @@ impl Document {
             path: None,
             text: String::new(),
             untitled_name: format!("doc {number:02}.md"),
+            named: false,
             saved_text: String::new(),
             crlf: cfg!(windows),
             bom: false,
@@ -64,6 +67,7 @@ impl Document {
             saved_text: text.clone(),
             text,
             untitled_name: String::new(),
+            named: false,
             crlf,
             bom,
             dirty: false,
@@ -95,6 +99,12 @@ impl Document {
             .path
             .and_then(|path| Self::open(id, &path).ok())
             .unwrap_or_else(|| Self::untitled(id, number));
+        if doc.path.is_none()
+            && let Some(name) = unsaved.name
+        {
+            doc.untitled_name = name;
+            doc.named = true;
+        }
         if doc.path.is_some() {
             // If the file has changed since the crash, saving will ask.
             doc.disk = unsaved.disk;
@@ -107,6 +117,7 @@ impl Document {
     pub fn to_unsaved(&self) -> Unsaved {
         Unsaved {
             path: self.path.clone(),
+            name: self.named.then(|| self.untitled_name.clone()),
             text: self.text.clone(),
             disk: self.disk,
         }
@@ -165,6 +176,33 @@ impl Document {
         )
     }
 
+    /// Changes the name, and that of the file if there is one. Keeps the ending if the new name
+    /// has none. Unsaved changes stay unsaved.
+    pub fn rename(&mut self, name: &str) -> io::Result<()> {
+        let old = self.name();
+        let name = checked_name(name, &old)?;
+        if name == old {
+            return Ok(());
+        }
+        if let Some(path) = &self.path {
+            let new = path.with_file_name(&name);
+            sys::rename_file(path, &new).map_err(|e| match e.kind() {
+                io::ErrorKind::AlreadyExists => io::Error::new(
+                    e.kind(),
+                    format!("There is already a file called {name} in this folder."),
+                ),
+                _ => e,
+            })?;
+            self.path = Some(new);
+        } else {
+            self.untitled_name = name;
+            self.named = true;
+        }
+        // The recovery copy has the name too.
+        self.revision += 1;
+        Ok(())
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -173,10 +211,46 @@ impl Document {
         self.words
     }
 
-    /// A new tab nobody has typed in.
+    /// A new tab nobody has typed in or named.
     pub fn is_pristine(&self) -> bool {
-        self.path.is_none() && self.text.is_empty()
+        self.path.is_none() && self.text.is_empty() && !self.named
     }
+}
+
+/// A name that Windows accepts, with the ending of the old one if it has none.
+fn checked_name(name: &str, old: &str) -> io::Result<String> {
+    let invalid = |message: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
+    let name = name.trim().trim_end_matches(['.', ' ']);
+    if name.is_empty() {
+        return invalid("The name is empty.");
+    }
+    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
+        || name.contains(char::is_control)
+    {
+        return invalid("A file name can't contain any of these: \\ / : * ? \" < > |");
+    }
+    let device = name.split('.').next().unwrap_or_default().trim_end();
+    let device = device.to_ascii_uppercase();
+    let numbered = |prefix| {
+        device
+            .strip_prefix(prefix)
+            .is_some_and(|n: &str| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    if ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || numbered("COM") || numbered("LPT")
+    {
+        return invalid("Windows doesn't allow this name.");
+    }
+    // The 2 in "draft v1.2" is not a file type.
+    let extension = |name: &str| {
+        let extension = Path::new(name).extension()?.to_str()?;
+        let real = extension.starts_with(|c: char| c.is_ascii_alphabetic())
+            && extension.chars().all(|c| c.is_ascii_alphanumeric());
+        real.then(|| extension.to_owned())
+    };
+    Ok(match (extension(name), extension(old)) {
+        (None, Some(old)) => format!("{name}.{old}"),
+        _ => name.to_owned(),
+    })
 }
 
 /// Whether two paths lead to the same file.
@@ -246,11 +320,38 @@ fn write_safely(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Words are separated by whitespace. Standalone punctuation such as `-` and logged times
-/// such as `[00:12:34]` are not words.
+/// such as `[00:12:34] +1m 30s` and `[9:41 PM]` are not words.
 pub fn count_words(text: &str) -> usize {
-    text.split_whitespace()
-        .filter(|w| w.chars().any(char::is_alphanumeric) && !is_logged_time(w))
-        .count()
+    let mut count = 0;
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        if is_logged_time(word) {
+            // The time since the last log.
+            if words
+                .next_if(|w| w.strip_prefix('+').is_some_and(is_gap_part))
+                .is_some()
+            {
+                while words.next_if(|w| is_gap_part(w)).is_some() {}
+            }
+        } else if is_clock_start(word) && words.next_if(|w| ["AM]", "PM]"].contains(w)).is_some() {
+            // The clock's time.
+        } else if word.chars().any(char::is_alphanumeric) {
+            count += 1;
+        }
+    }
+    count
+}
+
+/// `30s` in `+1m 30s`.
+fn is_gap_part(word: &str) -> bool {
+    word.strip_suffix(['h', 'm', 's'])
+        .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// `[9:41` in `[9:41 PM]`.
+fn is_clock_start(word: &str) -> bool {
+    word.strip_prefix('[')
+        .is_some_and(|w| w.contains(':') && w.chars().all(|c| c.is_ascii_digit() || c == ':'))
 }
 
 fn is_logged_time(word: &str) -> bool {
@@ -277,6 +378,58 @@ mod tests {
         assert_eq!(count_words("one - two\nthree"), 3);
         assert_eq!(count_words("don't well-known 42"), 3);
         assert_eq!(count_words("one\n[00:12:34]\n[1] 10:30"), 3);
+        assert_eq!(count_words("a\n[00:00:30] +30s\n[00:02:00] +1m 30s\nb"), 2);
+        assert_eq!(count_words("a\n[9:41 PM]\nb [10:30 or +30s 5m"), 6);
+    }
+
+    #[test]
+    fn renaming_moves_the_file_but_never_over_another() {
+        let dir = std::env::temp_dir().join(format!("tempo-rename-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (old, taken) = (dir.join("old.txt"), dir.join("taken.txt"));
+        fs::write(&old, "mine").unwrap();
+        fs::write(&taken, "other").unwrap();
+        let mut doc = Document::open(1, &old).unwrap();
+        doc.text.push_str(" and more");
+        doc.text_changed();
+
+        assert!(doc.rename("taken").is_err());
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "other");
+        assert_eq!(doc.path.as_ref(), Some(&old));
+
+        doc.rename("new").unwrap();
+        assert_eq!(doc.name(), "new.txt");
+        assert!(!old.exists() && doc.is_dirty() && !doc.changed_on_disk());
+        assert_eq!(fs::read_to_string(dir.join("new.txt")).unwrap(), "mine");
+        doc.rename("New.md").unwrap();
+        doc.rename("new.md").unwrap(); // Only the case.
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(doc.rename("gone").is_err());
+        assert_eq!(doc.name(), "new.md");
+    }
+
+    #[test]
+    fn a_new_document_can_be_named_before_saving() {
+        let mut doc = Document::untitled(1, 1);
+        for bad in ["", " . ", "a/b", "a:b", "what?", "nul", "COM1.txt"] {
+            assert!(doc.rename(bad).is_err(), "{bad}");
+        }
+        assert!(doc.is_pristine());
+        for (name, result) in [
+            (" essay ", "essay.md"),
+            ("draft v1.2", "draft v1.2.md"),
+            ("notes.txt", "notes.txt"),
+            ("Dr. No", "Dr. No.txt"),
+        ] {
+            doc.rename(name).unwrap();
+            assert_eq!(doc.name(), result);
+        }
+        assert!(!doc.is_pristine() && !doc.is_dirty());
+        doc.text.push('x');
+        doc.text_changed();
+        let back = Document::recovered(2, 7, doc.to_unsaved());
+        assert_eq!(back.name(), "Dr. No.txt");
     }
 
     #[test]

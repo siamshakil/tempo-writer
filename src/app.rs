@@ -29,7 +29,7 @@ use crate::{
     search::Search,
     sys,
     theme::Theme,
-    timer::Timer,
+    timer::{Timer, format_gap},
 };
 
 const FONT_SIZES: RangeInclusive<f32> = 10.0..=72.0;
@@ -71,6 +71,8 @@ enum Command {
     ResetTimer,
     StartPomodoro,
     LogTime,
+    /// Edits the active tab's name.
+    Rename,
     ToggleFullscreen,
     ToggleZen,
     ToggleLineNumbers,
@@ -101,7 +103,7 @@ const SHORTCUTS: [(Modifiers, Key, Command); 22] = [
     (Modifiers::NONE, Key::F11, Command::ToggleFullscreen),
     (Modifiers::NONE, Key::F12, Command::ToggleZen),
     // On some laptops, F12 does something else unless Fn is held.
-    (CTRL_SHIFT, Key::F, Command::ToggleZen),
+    (CTRL_SHIFT, Key::Z, Command::ToggleZen),
     (Modifiers::COMMAND, Key::P, Command::LogTime),
     (
         Modifiers::ALT,
@@ -180,6 +182,21 @@ enum How {
     Overwrite,
 }
 
+/// A tab's name while it is being edited.
+struct Rename {
+    id: u64,
+    text: String,
+    /// Set until the text box has been selected.
+    focus: bool,
+}
+
+/// A time logged since the timer started.
+struct Logged {
+    doc: u64,
+    seconds: u64,
+    stamp: String,
+}
+
 pub struct App {
     docs: Vec<Document>,
     active: usize,
@@ -188,6 +205,7 @@ pub struct App {
     next_untitled: usize,
     title: String,
     dialog: Option<Dialog>,
+    rename: Option<Rename>,
     quitting: bool,
 
     timer: Timer,
@@ -197,6 +215,7 @@ pub struct App {
     pomodoro_doc: u64,
     /// Words added minus words deleted while the timer ran.
     written: i64,
+    logged: Vec<Logged>,
     /// Words to write, or 0 for no goal.
     goal: usize,
 
@@ -265,12 +284,14 @@ impl App {
             next_untitled: 1,
             title: String::new(),
             dialog: None,
+            rename: None,
             quitting: false,
 
             timer: Timer::default(),
             sound: stored(key::SOUND).is_none_or(|s| s == "true"),
             pomodoro_doc: 0,
             written: 0,
+            logged: Vec::new(),
             goal: stored(key::GOAL)
                 .and_then(|s| s.parse().ok())
                 .map_or(0, |goal: usize| goal.min(MAX_GOAL)),
@@ -621,6 +642,7 @@ impl App {
             Command::ToggleTimer => {
                 if !self.timer.is_running() && !self.timer.is_paused() {
                     self.written = 0;
+                    self.logged.clear();
                 }
                 self.timer.toggle(now);
             }
@@ -630,11 +652,20 @@ impl App {
             }
             Command::StartPomodoro => {
                 self.written = 0;
+                self.logged.clear();
                 self.timer.start_pomodoro(now);
                 self.pomodoro_doc = self.docs[self.active].id;
                 self.focus_editor = true;
             }
             Command::LogTime => self.log_time(ctx, now),
+            Command::Rename => {
+                let doc = &self.docs[self.active];
+                self.rename = Some(Rename {
+                    id: doc.id,
+                    text: doc.name(),
+                    focus: true,
+                });
+            }
             Command::ToggleFullscreen => {
                 let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
                 ctx.send_viewport_cmd(ViewportCommand::Fullscreen(!on));
@@ -687,9 +718,52 @@ impl App {
         }
     }
 
-    /// Writes the timer's time on a new line at the end of the text.
+    /// What to log: the timer's time and how long it is since the last log in this document,
+    /// or the clock's time if the timer is not in use.
+    fn time_to_log(&mut self, now: Instant) -> String {
+        if !self.timer.is_running() && !self.timer.is_paused() && !self.timer.is_finished() {
+            return format!("[{}]", clock());
+        }
+        let doc = &self.docs[self.active];
+        let stamp = format!("[{}]", self.timer.display(now));
+        let seconds = self.timer.elapsed(now).as_secs();
+        // Skips logs that were undone or deleted.
+        let last = self.logged.iter().rev();
+        let last = last
+            .filter(|log| log.doc == doc.id)
+            .find(|log| doc.text.contains(&log.stamp));
+        let gap = last.map_or(0, |log| seconds.saturating_sub(log.seconds));
+        let line = if gap > 0 {
+            format!("{stamp} {}", format_gap(gap))
+        } else {
+            stamp.clone()
+        };
+        self.logged.push(Logged {
+            doc: doc.id,
+            seconds,
+            stamp,
+        });
+        line
+    }
+
+    /// Gives the document the name that was typed.
+    fn finish_rename(&mut self) {
+        let Some(rename) = self.rename.take() else {
+            return;
+        };
+        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == rename.id)
+            && let Err(e) = doc.rename(&rename.text)
+        {
+            self.dialog = Some(Dialog::Error(format!(
+                "Could not rename {}:\n{e}",
+                doc.name()
+            )));
+        }
+    }
+
+    /// Writes the time on a new line at the end of the text.
     fn log_time(&mut self, ctx: &egui::Context, now: Instant) {
-        let line = format!("[{}]", self.timer.display(now));
+        let line = self.time_to_log(now);
         edit(ctx, &mut self.docs[self.active], |doc, cursor| {
             let was_at_end = cursor.primary == cursor_at(&doc.text, doc.text.len());
             doc.append_line(&line);
@@ -1015,6 +1089,11 @@ fn neighbour(docs: &[Document], index: usize) -> Option<usize> {
 
 fn editor_id(doc: &Document) -> Id {
     Id::unique(("editor", doc.id))
+}
+
+/// The time of day, as shown in the status bar.
+fn clock() -> String {
+    chrono::Local::now().format("%-I:%M %p").to_string()
 }
 
 fn tab_label(doc: &Document) -> String {

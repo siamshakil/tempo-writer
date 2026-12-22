@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.8.0 |
+| Version | 0.9.0 |
 | Date | 2026-12-22 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
@@ -31,6 +31,8 @@ A simple text editor with a live word count, writing timer, split view and zen m
 - **Count up** from zero, until stopped or until a set time. A set time ends the same way as a countdown.
 - Set times go up to 10 hours, with presets of 20, 40 and 60 minutes. The length can be typed, such as `27s`, `5m`, `1m 30s` or `1:30`. A number on its own is in minutes.
 - **Log time** (Ctrl+P) adds the timer's current time, such as `[00:12:34]`, on a new line at the end of the text. It is one undo step, and logged times are not counted as words.
+  - From the second log on, it adds the time since the last one in that document: `[00:02:00] +1m 30s`. Pauses don't count. Each start of the timer from zero begins afresh.
+  - If the timer is not in use, it adds the time of day instead, such as `[9:41 PM]`. A paused or finished timer is still in use until it is reset.
 - **Pomodoro**, kept to the bare minimum: the tomato button starts a 25-minute countdown. When it ends, a tomato 🍅 is added below the text it was started in, next to any tomatoes already there. The cursor stays where it is. Stopping early adds nothing. The usual timer settings come back afterwards. There are no break timers or statistics.
 - Keeps correct time while the window is minimized.
 - The status bar also shows the clock.
@@ -85,6 +87,7 @@ A simple text editor with a live word count, writing timer, split view and zen m
 ### 3.6 Files and tabs
 - Opens and saves `.txt` and `.md` files. Markdown is shown as plain text, not rendered.
 - New documents are called `doc 01.md`, `doc 02.md` and so on until they are saved.
+- **Renaming:** double-click a tab, or use Rename in the menu. Enter or a click elsewhere takes the new name, Esc keeps the old one. The file on disk is renamed too, without saving other changes. The ending stays if none is typed, and another file is never replaced.
 - Several files can be open at once, as tabs at the bottom. Each tab has its own undo history.
 - A dot on the tab, and `*` in the title, mark unsaved changes.
 - Asks before closing a tab or the app with unsaved changes: Save, Don't save, Cancel.
@@ -135,7 +138,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | F5 / Shift+F5 | Start or pause / reset the timer |
 | F11 | Full screen on or off |
 | Page Up / Page Down | Move by one screen (with Shift: select) |
-| F12 or Ctrl+Shift+F | Zen mode on or off (on some laptops, F12 needs Fn) |
+| F12 or Ctrl+Shift+Z | Zen mode on or off (on some laptops, F12 needs Fn) |
 | Ctrl+P | Log time |
 | Alt+V | Split view side by side, on or off |
 | Alt+H | Split view stacked, on or off |

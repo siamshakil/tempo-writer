@@ -29,6 +29,7 @@ pub mod icon {
     pub const OPEN: char = '\u{e8e5}';
     pub const SIDE_BY_SIDE: char = '\u{e90d}';
     pub const STACKED: char = '\u{e90e}';
+    pub const RENAME: char = '\u{e8ac}';
     pub const COPY: char = '\u{e8c8}';
 }
 

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unsaved {
     pub path: Option<PathBuf>,
+    /// The name of a document without a file, if it was given one.
+    pub name: Option<String>,
     pub text: String,
     /// Fingerprint of the file when it was last read or written, to notice later changes.
     pub disk: Option<u64>,
@@ -122,6 +124,7 @@ mod tests {
     fn unsaved(text: &str) -> Vec<Unsaved> {
         vec![Unsaved {
             path: None,
+            name: None,
             text: text.to_owned(),
             disk: None,
         }]

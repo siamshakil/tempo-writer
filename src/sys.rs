@@ -14,6 +14,31 @@ pub fn beep() {
     }
 }
 
+/// Gives a file another name in the same folder. Never replaces another file, unlike the
+/// standard library's rename.
+#[cfg(windows)]
+pub fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both names are null-terminated and outlive the call.
+    if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), 0) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    if to.exists() {
+        return Err(io::ErrorKind::AlreadyExists.into());
+    }
+    std::fs::rename(from, to)
+}
+
 /// Puts `new` in the place of the existing file `target` in one step. Unlike a rename, this
 /// keeps the target's permissions and attributes.
 #[cfg(windows)]

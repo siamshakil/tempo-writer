@@ -170,6 +170,21 @@ impl Timer {
     }
 }
 
+/// Time since the last log, such as `+30s` or `+1m 30s`.
+pub fn format_gap(seconds: u64) -> String {
+    let parts = [
+        (seconds / 3600, 'h'),
+        (seconds / 60 % 60, 'm'),
+        (seconds % 60, 's'),
+    ];
+    let parts: Vec<_> = parts
+        .iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, unit)| format!("{n}{unit}"))
+        .collect();
+    format!("+{}", parts.join(" "))
+}
+
 /// Reads a length such as `27s`, `5m`, `1h 30m`, `1:30` or `40`, in seconds. A number on its
 /// own is in minutes.
 pub fn parse_length(text: &str) -> Option<u64> {
@@ -298,6 +313,19 @@ mod tests {
         t.set_limit_seconds(0);
         t.toggle(t0);
         assert!(!t.tick(after(t0, 61)));
+    }
+
+    #[test]
+    fn shows_gaps_without_empty_parts() {
+        for (seconds, text) in [
+            (30, "+30s"),
+            (60, "+1m"),
+            (90, "+1m 30s"),
+            (3605, "+1h 5s"),
+            (7384, "+2h 3m 4s"),
+        ] {
+            assert_eq!(format_gap(seconds), text);
+        }
     }
 
     #[test]

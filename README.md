@@ -10,7 +10,7 @@ I developed this to practice writing, take quick notes and do quick time logging
 
 If you are preparing for qualification exams like IELTS or GRE, this might help you.
 
-**Log time** (Ctrl+P) adds the timer's time, such as `[00:18:42]`, at the end of your text. Log it after the plan, the draft and the review, and you can track where your time goes. Logged times don't count as words.
+**Log time** (Ctrl+P) adds the timer's time, such as `[00:18:42]`, at the end of your text. Log it after the plan, the draft and the review, and you can track where your time goes. From the second log on, it also shows the time since the last one, such as `[00:20:12] +1m 30s`. With no timer in use, it adds the time of day instead. Logged times don't count as words.
 
 **Pomodoro**, kept to the bare minimum: click the tomato for 25 minutes of writing. When the time is up, a 🍅 is added below your text.
 
@@ -44,6 +44,7 @@ The screenshot shows a regex that flips the dialogue tags in a story:
 - **No internet connection required:** nothing to sign in to, and your text stays on your computer.
 - **Timer:** count up or count down, with or without a set time when counting up.
 - **Word goal:** set a target, such as 250 words, and see your progress and words per minute.
+- **Rename:** double-click a tab to rename the note and its file.
 - **Zen mode:** nothing on screen but your text.
 - **Five themes:** Sky, Sunset, Jade, Dark and White, with any installed font.
 - **Crash recovery:** unsaved text is back at the next start.
@@ -68,7 +69,7 @@ It needs 64-bit Windows 10 or 11, and has been tested on Windows 11.
 | Ctrl+P | Log time |
 | Alt+V / Alt+H | Split view side by side / stacked |
 | Ctrl+E | Go to the other pane |
-| F12 or Ctrl+Shift+F | Zen mode |
+| F12 or Ctrl+Shift+Z | Zen mode |
 | F11 | Full screen |
 | Ctrl+F | Find and replace |
 | Ctrl+scroll | Text size |

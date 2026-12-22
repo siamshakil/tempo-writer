@@ -15,8 +15,8 @@ use eframe::egui::{
 };
 
 use super::{
-    Answer, App, Command, Dialog, Direction, FONT_SIZES, MAX_GOAL, SHORTCUTS, Split, TEXT_WIDTHS,
-    cursor_at, editor_id, prepare_editor, tab_label,
+    Answer, App, Command, Dialog, Direction, FONT_SIZES, MAX_GOAL, Rename, SHORTCUTS, Split,
+    TEXT_WIDTHS, clock, cursor_at, editor_id, prepare_editor, tab_label,
 };
 use crate::{
     cursor,
@@ -54,8 +54,9 @@ impl App {
                     commands.push(Command::CloseTab(self.docs[self.active].id));
                 }
             });
-            // Esc first closes an open menu.
-            if (self.search_open || self.zen)
+            // Esc first closes an open menu, or stops renaming.
+            if self.rename.is_none()
+                && (self.search_open || self.zen)
                 && !Popup::is_any_open(ui.ctx())
                 && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
@@ -102,6 +103,9 @@ impl App {
 
         self.appearance_window(ui.ctx(), p);
         self.motion_window(ui.ctx(), p);
+        if !commands.is_empty() {
+            self.finish_rename();
+        }
         for command in commands {
             self.run(command, ui.ctx(), now, frame);
         }
@@ -137,7 +141,7 @@ impl App {
         const NEAR: f32 = 12.0;
         let window = ui.max_rect();
         let mouse = ui.input(|i| i.pointer.hover_pos());
-        let menu_open = Popup::is_any_open(ui.ctx());
+        let menu_open = Popup::is_any_open(ui.ctx()) || self.rename.is_some();
         // How much of a bar is visible, from 0 to 1. Once open, it stays until the mouse
         // leaves the whole bar, or while its menus are open.
         let visible = |ui: &Ui, name: &str, height: f32, distance: Option<f32>| {
@@ -588,7 +592,7 @@ impl App {
                             let cursor = output.galley.pos_from_cursor(range.primary);
                             ui.scroll_to_rect(cursor.translate(to_screen), None);
                         }
-                        if active && self.focus_editor && !has_dialog {
+                        if active && self.focus_editor && !has_dialog && self.rename.is_none() {
                             output.response.request_focus();
                             self.focus_editor = false;
                         }
@@ -766,9 +770,8 @@ impl App {
             self.words(ui, p, now);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let clock = chrono::Local::now().format("%-I:%M %p").to_string();
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(clock).color(p.muted));
+                ui.label(RichText::new(clock()).color(p.muted));
                 ui.add_space(4.0);
                 let busy = self.timer.is_running() || self.timer.is_paused();
                 let tomato = ui.add_enabled_ui(!busy, |ui| tomato_button(ui, p)).inner;
@@ -780,7 +783,9 @@ impl App {
                 }
                 let log = UiButton::text("Log time").with_icon(icon::FLAG).show(ui, p);
                 if log
-                    .on_hover_text("Add the timer's time at the end of the text (Ctrl+P)")
+                    .on_hover_text("Add the timer's time at the end of the text, or the clock's time if no timer \
+                         is in use (Ctrl+P)",
+                    )
                     .clicked()
                 {
                     commands.push(Command::LogTime);
@@ -1011,6 +1016,7 @@ impl App {
             (icon::OPEN, "Open…", "Ctrl+O", Command::Open),
             (icon::SAVE, "Save", "Ctrl+S", Command::Save),
             (icon::SAVE_AS, "Save as…", "Ctrl+Shift+S", Command::SaveAs),
+            (icon::RENAME, "Rename…", "", Command::Rename),
             (icon::CLOSE, "Close tab", "Ctrl+W", close),
         ] {
             if menu_item(ui, p, symbol, label, shortcut).clicked() {
@@ -1045,17 +1051,25 @@ impl App {
         if menu_item(ui, p, icon::FULL_SCREEN, "Full screen", "F11").clicked() {
             commands.push(Command::ToggleFullscreen);
         }
-        if menu_item(ui, p, icon::ZEN, "Zen mode", "F12 or Ctrl+Shift+F").clicked() {
+        if menu_item(ui, p, icon::ZEN, "Zen mode", "F12 or Ctrl+Shift+Z").clicked() {
             commands.push(Command::ToggleZen);
         }
     }
 
     fn tab_bar(&mut self, ui: &mut Ui, p: &Palette, commands: &mut Vec<Command>) {
         let mut selected = None;
+        let has_dialog = self.dialog.is_some();
+        let mut renamed = None;
         ScrollArea::horizontal().show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 for (i, doc) in self.docs.iter().enumerate() {
+                    if let Some(rename) = &mut self.rename
+                        && rename.id == doc.id
+                    {
+                        renamed = rename_input(ui, rename, has_dialog);
+                        continue;
+                    }
                     let tab = tab(
                         ui,
                         p,
@@ -1072,6 +1086,10 @@ impl App {
                         commands.push(Command::CloseTab(doc.id));
                     } else if response.clicked() {
                         selected = Some(i);
+                        // Right after a click somewhere else, a double-click counts as triple.
+                        if response.double_clicked() || response.triple_clicked() {
+                            commands.push(Command::Rename);
+                        }
                     }
                 }
                 let add = UiButton::icon(icon::ADD, "New tab")
@@ -1084,6 +1102,18 @@ impl App {
         });
         if let Some(i) = selected {
             self.select(i);
+        }
+        match renamed {
+            Some(Renamed::Enter) => {
+                self.finish_rename();
+                self.focus_editor = true;
+            }
+            Some(Renamed::Escape) => {
+                self.rename = None;
+                self.focus_editor = true;
+            }
+            Some(Renamed::ClickedElsewhere) => self.finish_rename(),
+            None => {}
         }
     }
 
@@ -1413,6 +1443,52 @@ fn search_input(text: &mut String, id: Id) -> TextEdit<'_> {
         .id(id)
         .desired_width(230.0)
         .margin(Margin::symmetric(10, 7))
+}
+
+/// How editing a tab's name ended.
+enum Renamed {
+    Enter,
+    Escape,
+    ClickedElsewhere,
+}
+
+/// The text box in the place of a tab while its name is edited.
+fn rename_input(ui: &mut Ui, rename: &mut Rename, has_dialog: bool) -> Option<Renamed> {
+    let id = Id::unique(("rename", rename.id));
+    let output = TextEdit::singleline(&mut rename.text)
+        .id(id)
+        .desired_width(180.0)
+        .margin(Margin::symmetric(10, 5))
+        .show(ui);
+    ui.ctx()
+        .accesskit_node_builder(id, |node| node.set_label("New name"));
+    let response = output.response.response;
+    if rename.focus && !has_dialog {
+        rename.focus = false;
+        response.request_focus();
+        response.scroll_to_me(None);
+        // Select the name without its ending, so typing replaces only that.
+        let end = match rename.text.rfind('.') {
+            Some(dot) if dot > 0 => dot,
+            _ => rename.text.len(),
+        };
+        let mut state = output.state;
+        let stem = CCursorRange::two(CCursor::new(0), cursor_at(&rename.text, end));
+        state.cursor.set_char_range(Some(stem));
+        state.store(ui.ctx(), id);
+        return None;
+    }
+    response.lost_focus().then(|| {
+        ui.input(|i| {
+            if i.key_pressed(Key::Escape) {
+                Renamed::Escape
+            } else if i.key_pressed(Key::Enter) {
+                Renamed::Enter
+            } else {
+                Renamed::ClickedElsewhere
+            }
+        })
+    })
 }
 
 struct Tab {

@@ -54,3 +54,7 @@ cargo build --release
 The program is then at `target\release\TempoWriter.exe`. Run the tests with `cargo test`.
 
 Built with [egui](https://github.com/emilk/egui).
+
+## License
+
+[MIT](LICENSE)

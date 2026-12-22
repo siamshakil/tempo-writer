@@ -2,7 +2,7 @@
 
 Simple text editor with a live word count, writing timer, split view and zen mode. Built with Rust and egui.
 
-![An outline on the left and a story draft on the right, with a regex search flipping the dialogue tags](docs/screenshot.png)
+![An outline on the left and a story draft on the right, with a regex search flipping the dialogue tags](docs/split-view-regex.png)
 
 ## Why I made it
 

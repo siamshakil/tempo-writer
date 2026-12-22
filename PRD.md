@@ -1,4 +1,4 @@
-# Tempo Write - Product Requirements Document
+# TempoWriter - Product Requirements Document
 
 | | |
 |---|---|
@@ -6,22 +6,87 @@
 | Date | 2026-12-22 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
+| Internet | Not required |
+| License | MIT |
 | Status | All features below are built, unless listed under "Not included" |
 
 ## 1. Purpose
 
-A simple, distraction-free text editor that shows a live word count and a writing timer. It is meant for timed writing, so it never checks or corrects spelling or grammar.
+A simple text editor with a live word count, writing timer, split view and zen mode.
 
-## 2. Goals
+It was made to practice writing for qualification exams such as IELTS and GRE. These tests give a fixed time, and IELTS also sets a minimum number of words. Ordinary editors show neither the time nor the count while you write, and they correct mistakes that the exam won't. TempoWriter keeps both in view and never checks spelling or grammar.
 
-- Write plain text with the word count and timer always in view.
-- Start, pause and reset the timer without leaving the keyboard.
-- Start fast, work offline, and need no installation.
+## 2. Who it is for
+
+Mainly people practicing for a timed writing exam. It also suits anyone who writes in timed sessions, or drafts from an outline.
+
+| Situation | How the app helps |
+|---|---|
+| Practice under exam conditions | Count down from the task's time, with a word goal. For example, IELTS Task 2 suggests 40 minutes and asks for at least 250 words |
+| Find out how long a piece takes | Count up, with or without a set end |
+| Track progress | Log the time after the plan, the draft and the review. The times stay in the text |
+| Draft from an outline | Split view, with the outline beside the draft |
+| Revise a draft | Find and replace with plain text, wildcards or regular expressions |
+| Stay focused | Zen mode, or a 25-minute pomodoro |
+
+## 3. Goals
+
+- Keep the word count and timer in view while writing.
+- Start, pause, reset and log the timer without leaving the keyboard.
+- Work without an internet connection, an account or an installation.
+- Start fast.
 - Never lose text without asking first, even after a crash.
+- Leave mistakes to the writer: no spelling, grammar or autocorrect functions.
 
-## 3. Features
+## 4. Features
 
-### 3.1 Editor
+### 4.1 Timer
+- Start, Pause, Resume and Reset, in the status bar.
+- **Count down** from a set time. When it is over, the app shows "Time's up!", flashes the taskbar button and plays a sound. The sound can be turned off.
+- **Count up** from zero, until stopped or until a set time. A set time ends the same way as a countdown.
+- Set times go up to 10 hours, with presets of 20, 40 and 60 minutes. The length can be typed, such as `27s`, `5m`, `1m 30s` or `1:30`. A number on its own is in minutes.
+- **Log time** (Ctrl+P) adds the timer's current time, such as `[00:12:34]`, on a new line at the end of the text. It is one undo step, and logged times are not counted as words.
+- **Pomodoro**, kept to the bare minimum: the tomato button starts a 25-minute countdown. When it ends, a tomato 🍅 is added below the text it was started in, next to any tomatoes already there. The cursor stays where it is. Stopping early adds nothing. The usual timer settings come back afterwards. There are no break timers or statistics.
+- Keeps correct time while the window is minimized.
+- The status bar also shows the clock.
+
+### 4.2 Word count
+- Shown in the status bar and updated while typing.
+- Words are separated by spaces or line breaks.
+- Standalone punctuation and logged times are not counted.
+- With text selected, shows its word count too ("12 of 180 words").
+- **Word goal:** shows "180 / 250 words" and a progress line. Click the word count to set it, or to see details.
+- **Speed:** words per minute while the timer runs, after the first ten seconds. Deleted words are subtracted, and words pasted while the timer runs count too. In a narrow window, it is only in the details.
+
+### 4.3 Split view
+- Shows two documents at once, such as an outline next to a draft, side by side or stacked. Turned on in the menu or with a shortcut, and off the same way.
+- The other pane shows the next tab. If there is only one tab, it gets a new document.
+- Click a pane to write in it. Word count, search, Log time and saving belong to that pane, which has a dot before its name.
+- Clicking a tab shows it in the active pane. If it is already in the other pane, that pane becomes the active one, so a document is never shown twice.
+- Drag the line between the panes to resize them, or double-click it to make them equal.
+- Side by side, the sheets fill their panes. The text keeps its line length, in the middle of the sheet.
+- Each pane scrolls on its own. Zen mode shows only the active one.
+- Always off at start.
+
+### 4.4 Find and replace
+- Opens as a bar docked below the title bar, filled in with the selected text. Pressing Ctrl+F again with other text selected searches for that.
+- Matches are highlighted while typing, with the current one in a different colour, and counted ("2 of 12").
+- Three modes:
+
+  | Mode | Finds | Example |
+  |---|---|---|
+  | **Plain** | Exactly the typed text | `however` |
+  | **Wildcard** | `?` is any one character, `*` any number of characters, within one line. At the start or end of the search, `*` stands for the rest of the word | `gr?y` finds gray and grey |
+  | **Regex** | Regular expressions. The replacement can use `$1`, `${name}`, `\n` and `\t` | See below |
+
+- Regex example: finding `"([^"]+)," said (\w+)\.` and replacing it with `$2 said, "$1."` turns `"The river remembers," said Tomas.` into `Tomas said, "The river remembers."`
+- Optional Match case.
+- **Replace** replaces the current match and moves to the next. **Replace all** is one undo step.
+- **Copy matches** copies the text of all matches to the clipboard, one per line.
+- An incomplete regex shows a short message instead of failing.
+- In split view, searches the active pane.
+
+### 4.5 Editor
 - Plain text editing with undo and redo. One undo takes back about two seconds of typing, not everything.
 - Text sits in a centred column. Its width is set in characters per line (40 to 140, normally 75), or it uses the full window.
 - **Line wrapping** can be turned off. Long lines then run past the edge, with a scroll bar below, and the text uses the full window width.
@@ -30,10 +95,9 @@ A simple, distraction-free text editor that shows a live word count and a writin
 - **Gliding cursor:** moves smoothly to its new place and stretches into a trail on the way, like in Neovide. Short steps are quicker, so it keeps up with typing.
 - Page Up and Page Down move the cursor and the text by one screen, less one line. With Shift, they select.
 - A file opens with the cursor at the start.
-- No spelling, grammar or autocorrect functions.
 - Characters missing from the chosen font, such as Bangla, are shown with a Windows font.
 
-### 3.2 Files and tabs
+### 4.6 Files and tabs
 - Opens and saves `.txt` and `.md` files. Markdown is shown as plain text, not rendered.
 - New documents are called `doc 01.md`, `doc 02.md` and so on until they are saved.
 - Several files can be open at once, as tabs at the bottom. Each tab has its own undo history.
@@ -47,48 +111,7 @@ A simple, distraction-free text editor that shows a live word count and a writin
 - Refuses files that are not UTF-8 text, so they cannot be damaged by saving.
 - Files can be passed on the command line, so "Open with" works.
 
-### 3.3 Split view
-- Shows two documents at once, side by side or stacked. Turned on in the menu or with a shortcut, and off the same way.
-- The other pane shows the next tab. If there is only one tab, it gets a new document.
-- Click a pane to write in it. Word count, search, Log time and saving belong to that pane, which has a dot before its name.
-- Clicking a tab shows it in the active pane. If it is already in the other pane, that pane becomes the active one, so a document is never shown twice.
-- Drag the line between the panes to resize them, or double-click it to make them equal.
-- Side by side, the sheets fill their panes. The text keeps its line length, in the middle of the sheet.
-- Each pane scrolls on its own. Zen mode shows only the active one.
-- Always off at start.
-
-### 3.4 Word count
-- Shown in the status bar and updated while typing.
-- Words are separated by spaces or line breaks.
-- Standalone punctuation and logged times such as `[00:12:34]` are not counted.
-
-- With text selected, shows its word count too ("12 of 180 words").
-- **Word goal:** shows "180 / 250 words" and a progress line. Click the word count to set it, or to see details.
-- **Speed:** words per minute while the timer runs, after the first ten seconds. Deleted words are subtracted, and words pasted while the timer runs count too. In a narrow window, it is only in the details.
-
-### 3.5 Timer
-- Start, Pause, Resume and Reset, in the status bar.
-- Counts up from zero, or down from a set time. Counting up goes on until stopped, or ends at a set time.
-- Set times go up to 10 hours, with presets of 20, 40 and 60 minutes. The length can be typed, such as `27s`, `5m`, `1m 30s` or `1:30`. A number on its own is in minutes.
-- **Pomodoro:** the tomato button starts a 25-minute countdown. When it ends, a tomato 🍅 is added below the text it was started in, next to any tomatoes already there. The cursor stays where it is. Stopping early adds nothing. The usual timer settings come back afterwards.
-- Keeps correct time while the window is minimized.
-- When the set time is over, shows "Time's up!", flashes the taskbar button and plays a sound. The sound can be turned off.
-- **Log time** (Ctrl+P) adds the timer's current time on a new line at the end of the text, as one undo step.
-- The status bar also shows the clock.
-
-### 3.6 Find and replace
-- Opens as a bar docked below the title bar, filled in with the selected text. Pressing Ctrl+F again with other text selected searches for that.
-- Matches are highlighted while typing, with the current one in a different colour, and counted ("2 of 12").
-- Three modes:
-  - **Plain:** exactly the typed text.
-  - **Wildcard:** `?` is any one character, `*` any number of characters, within one line. At the start or end of the search, `*` stands for the rest of the word.
-  - **Regex:** regular expressions. The replacement can use `$1`, `${name}`, `\n` and `\t`.
-- Optional Match case.
-- **Copy matches** copies the text of all matches to the clipboard, one per line.
-- **Replace** replaces the current match and moves to the next. **Replace all** is one undo step.
-- An incomplete regex shows a short message instead of failing.
-
-### 3.7 Appearance
+### 4.7 Appearance
 - Modern look: floating rounded bars, icons, soft shadows and the Windows interface font.
 - Five themes, switched with the sun button left of minimize, or in the Appearance window:
 
@@ -108,10 +131,10 @@ A simple, distraction-free text editor that shows a live word count and a writin
 - **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
 - Own title bar and app icon.
 
-### 3.8 Remembered between runs
+### 4.8 Remembered between runs
 Theme, font, text size, line length, wrapping, line numbers, motion, word goal, sound, and window position and size. Stored in `%APPDATA%\Tempo Write`.
 
-## 4. Keyboard shortcuts
+## 5. Keyboard shortcuts
 
 | Shortcut | Action |
 |---|---|
@@ -137,7 +160,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Ctrl+scroll | Text size |
 | Shift+scroll | Move sideways, with wrapping off |
 
-## 5. Known limits
+## 6. Known limits
 
 - A crash can lose the last five seconds or so of typing.
 - Changes by other programs are noticed when saving, not at the moment they happen.
@@ -148,13 +171,16 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 - Only about 5,000 matches around the current one are highlighted. Counting, copying and replacing cover all matches.
 - The program is not digitally signed, so Windows may show a warning on other computers.
 
-## 6. Not included
+## 7. Not included
 
 - Spelling or grammar checking, by design.
+- Anything online: accounts, sync or updates. New versions are downloaded from GitHub.
+- Scoring or feedback on the writing.
+- Pomodoro breaks and statistics.
 - Markdown rendering.
 - Rich text, images, printing or PDF export.
 
-## 7. Technical overview
+## 8. Technical overview
 
 Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in about a quarter of a second and uses about 125 MB of memory.
 
@@ -200,13 +226,9 @@ A slower test that tries every installed font:
 cargo test -- --ignored
 ```
 
-## 8. Future updates
+## 9. Future ideas
 
-Nothing is planned at the moment.
-
-## 9. Other ideas
-
-Not agreed or started.
+Nothing is planned at the moment. These are not agreed or started:
 
 - Faster typing in very large files (several hundred kilobytes and more).
 - A digital signature, so Windows shows no warning on other computers.

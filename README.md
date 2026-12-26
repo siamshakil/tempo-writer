@@ -39,6 +39,36 @@ The screenshot shows a regex that flips the dialogue tags in a story:
 | Before | "You're the only one tonight," said Tomas. |
 | After | Tomas said, "You're the only one tonight." |
 
+## Values that stay correct
+
+Define a value once in a `table` block, calculate with it, and use the result anywhere in your text. Press F9, and this:
+
+````markdown
+```table
+# plate
+var = 10
+var2 = var * 5
+thk = [[motor-plate]].thickness
+```
+
+We need {var2} hours. The plate is {thk} mm.
+````
+
+becomes this, if `thickness` is 6 in `motor-plate.md`:
+
+````markdown
+```table
+# plate
+var = 10
+var2 = var * 5    //50
+thk = [[motor-plate]].thickness    //6
+```
+
+We need {var2 = 50} hours. The plate is {thk = 6} mm.
+````
+
+Notes are also calculated when they open. Ctrl+click on a `[[link]]` opens that note. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
+
 ## More features
 
 - **No internet connection required:** nothing to sign in to, and your text stays on your computer.
@@ -67,6 +97,8 @@ It needs 64-bit Windows 10 or 11, and has been tested on Windows 11.
 |---|---|
 | F5 / Shift+F5 | Start or pause / reset the timer |
 | Ctrl+P | Log time |
+| F9 or Ctrl+Shift+C | Calculate the note |
+| Ctrl+click | Open a linked note |
 | Alt+V / Alt+H | Split view side by side / stacked |
 | Ctrl+E | Go to the other pane |
 | F12 or Ctrl+Shift+Z | Zen mode |

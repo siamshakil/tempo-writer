@@ -14,6 +14,8 @@
 
 A simple text editor with a live word count, writing timer, split view and zen mode, with robust find and replace options.
 
+Numbers in notes stay correct with Calc: a note defines a value once, calculates with it, and shows the result anywhere in the text or in other notes.
+
 ## 2. Goals
 
 - Keep the word count and timer in view while writing.
@@ -41,6 +43,7 @@ A simple text editor with a live word count, writing timer, split view and zen m
 - Shown in the status bar and updated while typing.
 - Words are separated by spaces or line breaks.
 - Standalone punctuation and logged times are not counted.
+- `table` blocks count as no words, and each `{name = value}` counts as one.
 - With text selected, shows its word count too ("12 of 180 words").
 - **Word goal:** shows "180 / 250 words" and a progress line. Click the word count to set it, or to see details.
 - **Speed:** words per minute while the timer runs, after the first ten seconds. Deleted words are subtracted, and words pasted while the timer runs count too. In a narrow window, it is only in the details.
@@ -119,7 +122,51 @@ A simple text editor with a live word count, writing timer, split view and zen m
 - **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
 - Own title bar and app icon.
 
-### 3.8 Remembered between runs
+### 3.8 Calc and wikilinks
+
+**Calc** calculates variables in `table` blocks and writes the results into the note as plain text:
+
+````markdown
+```table
+# plate
+var = 10
+var2 = var * 5    //50
+thk = [[motor-plate]].thickness    //6
+```
+
+We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-plate]].thickness = 6} mm.
+````
+
+- **Tables:** each line is empty, a comment starting with `#`, or `name = expression`. A `#` after an expression starts a comment too. A note can have several tables, and the order of the lines does not matter.
+- **Names** have letters of any script, digits and `_`, and don't start with a digit. Upper and lower case differ. There are no units, so put them in the name, such as `thk_mm`.
+- **Expressions:**
+
+  | Item | Detail |
+  |---|---|
+  | Operators | `+ - * / ^` and brackets. `2^3^2` is 512, and `-2^2` is -4 |
+  | Percent | After a value: `5%` is 0.05, so `10 + 5%` is 10.05 |
+  | Functions | `sqrt abs min max round floor ceil sin cos tan rad`. Angles are in radians: `sin(rad(30))` |
+  | Constant | `pi` |
+  | Other notes | `[[note]].name` |
+
+- **Results:** a formula gets its result after `//`. A plain number gets none. Other text after the `//` of a formula is an error, so it is never overwritten.
+- **In the text**, `{name}` becomes `{name = value}`, and `{[[note]].name}` works the same way. Later, only the value changes. Code and math (`$...$` and `$$...$$`) are left alone.
+- **Values from other notes** are calculated from the formulas there, also through several notes. The old results are not used, and the other note is never changed. If it is open in a tab, its unsaved text counts.
+- **When:** with F9 or Ctrl+Shift+C, in the menu, and once when a note opens. If values change on opening, the note is marked as unsaved. Nothing is saved by itself. Notes without a `table` block or a value from another note are not touched.
+- One Calc is one undo step, and the cursor stays where it is.
+- **Errors:** with any error, nothing is written. All errors are listed with their line numbers. On opening, there is only a short notice.
+- An unknown `{name}` may be ordinary text, so it is only counted as a warning. An unknown `{name = 5}` is an error.
+- **Numbers** are calculated in full precision and shown with 6 significant digits, but never without digits before the point. Whole numbers are shown in full.
+
+**Wikilinks:** `[[note]]`, `[[note|label]]` and `[[note#heading]]` are shown in the accent colour. Ctrl+click opens the note, or goes to its tab. The heading is ignored. A missing note is not created.
+
+**Finding notes**, for both:
+- `[[name]]` is `name.md` in the note's own folder, or else anywhere in the vault. The vault is the nearest folder above with a `.obsidian` folder in it. Without one, only the note's own folder is searched.
+- `[[folder/name]]` is a path from the vault folder.
+- If several notes elsewhere in the vault have the name, that is an error that lists them.
+- A note has to be saved before its links work.
+
+### 3.9 Remembered between runs
 Theme, font, text size, line length, wrapping, line numbers, motion, word goal, sound, and window position and size. Stored in `%APPDATA%\Tempo Write`.
 
 ## 4. Keyboard shortcuts
@@ -140,6 +187,8 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Page Up / Page Down | Move by one screen (with Shift: select) |
 | F12 or Ctrl+Shift+Z | Zen mode on or off (on some laptops, F12 needs Fn) |
 | Ctrl+P | Log time |
+| F9 or Ctrl+Shift+C | Calculate the note |
+| Ctrl+click | Open the note a link leads to |
 | Alt+V | Split view side by side, on or off |
 | Alt+H | Split view stacked, on or off |
 | Ctrl+E | Go to the other pane |
@@ -157,6 +206,10 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 - Hovering over maximize does not show the Windows 11 snap layouts, because the app draws its own title bar.
 - Regex has no lookahead, lookbehind or backreferences in the search pattern. In return, no pattern can freeze the app.
 - Only about 5,000 matches around the current one are highlighted. Counting, copying and replacing cover all matches.
+- If a value changes in one note, another note that uses it shows the old value until it is opened or calculated in TempoWriter. Obsidian and other programs see the last saved result.
+- Obsidian may not treat `[[links]]` in `table` blocks as links, so its backlinks and renaming may miss them.
+- Links in code blocks are coloured and can be opened too.
+- The list of notes in the vault is kept until a name is not found or a file is gone. A second note with the same name, added in the meantime, is not noticed before that.
 - The program is not digitally signed, so Windows may show a warning on other computers.
 
 ## 6. Not included
@@ -165,7 +218,8 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 - Anything online: accounts, sync or updates. New versions are downloaded from GitHub.
 - Scoring or feedback on the writing.
 - Pomodoro breaks and statistics.
-- Markdown rendering.
+- Markdown rendering and backlinks.
+- Units, live recalculation and grid editing in Calc.
 - Rich text, images, printing or PDF export.
 
 ## 7. Technical overview
@@ -185,6 +239,9 @@ Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in
 | `src/document.rs` | Opening, saving and word count |
 | `src/timer.rs` | Timer |
 | `src/search.rs` | Find and replace |
+| `src/calc.rs` | Calc: reading, calculating and writing results |
+| `src/calc/tests.rs` | Calc tests |
+| `src/links.rs` | Wikilinks and finding notes |
 | `src/scroll.rs` | Smooth scrolling |
 | `src/cursor.rs` | Gliding cursor |
 | `src/motion.rs` | Settings for scrolling and the cursor |

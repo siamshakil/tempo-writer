@@ -1,0 +1,1172 @@
+//! Variables and formulas in `table` blocks, and their values in the text. Knows nothing about
+//! files: a function that is passed in finds the text of other notes.
+
+use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    f64::consts::PI,
+    ops::Range,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+use regex::Regex;
+
+/// How deep brackets and signs can be nested, so that no text can exhaust the stack.
+const MAX_DEPTH: usize = 100;
+const USE_HASH: &str = "Use # for comments";
+const NO_END: &str = "this table block has no end (```)";
+
+/// Matches the start of a text.
+fn pattern(pattern: &str) -> Regex {
+    Regex::new(pattern).expect("the pattern is valid")
+}
+
+/// `\w` includes the marks that Bangla and other scripts need within a word.
+static NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[\p{L}_]\w*"));
+static NUMBER: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"));
+/// A whole text that is a number, such as an earlier result.
+static RESULT: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"^-?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?$"));
+static LINK: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\[\[([^\[\]\n]+)\]\]"));
+/// `{name}`, `{[[note]].name}`, and both with `= value`.
+static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
+    pattern(r"\{[ \t]*(?:\[\[([^\[\]\n]+)\]\]\.)?([\p{L}_]\w*)[ \t]*(?:=([^{}\n]*))?\}")
+});
+
+/// Replaces a part of the text.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Edit {
+    pub range: Range<usize>,
+    pub text: String,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Outcome {
+    /// From start to end. Empty if everything is up to date.
+    pub edits: Vec<Edit>,
+    /// The number of `{names}` that are not defined, and may be ordinary text.
+    pub warnings: usize,
+}
+
+/// Finds another note. Gets the note that has the link, and the text between `[[` and `]]`.
+/// Returns a path that is always the same for the same note, and its text.
+pub type Fetch<'a> = dyn FnMut(&Path, &str) -> Result<(PathBuf, String), String> + 'a;
+
+/// Whether there is anything to calculate.
+pub fn is_needed(text: &str) -> bool {
+    has_syntax(text)
+        && regions(text).iter().any(|region| match region {
+            Region::Table { .. } => true,
+            Region::Prose(range) => references(text, range).any(|r| r.source.link.is_some()),
+        })
+}
+
+/// A quick check that rules out most texts.
+fn has_syntax(text: &str) -> bool {
+    text.contains('{') || text.contains("```")
+}
+
+/// Calculates a note. With any error, returns all of them instead of changes.
+pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, Vec<String>> {
+    let mut calc = Calc {
+        notes: vec![Note::read(key, text)],
+        links: HashMap::new(),
+        states: HashMap::new(),
+        problems: Vec::new(),
+        fetch,
+    };
+    let mut outcome = Outcome::default();
+    let mut edit = |range: Range<usize>, new: String| {
+        if text[range.clone()] != new {
+            outcome.edits.push(Edit { range, text: new });
+        }
+    };
+
+    let main = &calc.notes[0];
+    let bad_lines = main.bad_lines.iter().cloned();
+    let unclosed = main.unclosed.map(|line| (line, NO_END.to_owned()));
+    let found: Vec<_> = bad_lines.chain(unclosed).collect();
+    for (line, message) in found {
+        calc.problem(0, line, message);
+    }
+    for i in 0..calc.notes[0].variables.len() {
+        let value = calc.evaluate((0, i));
+        let variable = &calc.notes[0].variables[i];
+        match (&variable.slot, value) {
+            (Some(Slot::OldNumber(range)), _) => edit(range.clone(), String::new()),
+            (Some(Slot::New { at, before_comment }), Some(value)) => {
+                let space = if *before_comment { "  " } else { "" };
+                edit(*at..*at, format!("    //{}{space}", format_number(value)));
+            }
+            (Some(Slot::Result(range)), Some(value)) => edit(range.clone(), format_number(value)),
+            _ => {}
+        }
+    }
+    let mut warnings = 0;
+    for region in regions(text) {
+        let Region::Prose(range) = region else {
+            continue;
+        };
+        for reference in references(text, &range) {
+            let source = &reference.source;
+            let known = calc.notes[0].names.contains_key(&source.name);
+            if source.link.is_none() && reference.value.is_none() && !known {
+                warnings += 1;
+                continue;
+            }
+            let line = line_at(text, reference.range.start);
+            let value = calc
+                .look_up(0, source, line)
+                .and_then(|id| calc.evaluate(id));
+            let Some(value) = value.map(format_number) else {
+                continue;
+            };
+            match reference.value {
+                // Before the closing bracket.
+                None => {
+                    let end = reference.name_end;
+                    edit(end..reference.range.end - 1, format!(" = {value}"));
+                }
+                Some(old) if text[old.clone()].trim().is_empty() => edit(old, format!(" {value}")),
+                Some(old) => edit(old, value),
+            }
+        }
+    }
+    if calc.problems.is_empty() {
+        outcome.warnings = warnings;
+        outcome.edits.sort_by_key(|e| e.range.start);
+        Ok(outcome)
+    } else {
+        Err(calc.messages())
+    }
+}
+
+/// Makes the changes, which must be in order.
+pub fn apply(text: &str, edits: &[Edit]) -> String {
+    let mut out = String::with_capacity(text.len() + edits.len() * 12);
+    let mut done = 0;
+    for edit in edits {
+        out.push_str(&text[done..edit.range.start]);
+        out.push_str(&edit.text);
+        done = edit.range.end;
+    }
+    out.push_str(&text[done..]);
+    out
+}
+
+/// Where a place in the text is after the changes.
+pub fn moved(at: usize, edits: &[Edit]) -> usize {
+    let mut to = at;
+    for edit in edits {
+        if at <= edit.range.start {
+            break;
+        }
+        // Within a number that gets shorter, the place moves to its end.
+        let inside = at.min(edit.range.end) - edit.range.start;
+        let inside = if at < edit.range.end {
+            inside.min(edit.text.len())
+        } else {
+            edit.text.len()
+        };
+        to = to - (at.min(edit.range.end) - edit.range.start) + inside;
+    }
+    to
+}
+
+/// A part of the text for counting words, without tables and with each value as one word.
+pub fn for_counting(text: &str, part: Range<usize>) -> Cow<'_, str> {
+    if !has_syntax(text) {
+        return Cow::Borrowed(&text[part]);
+    }
+    let mut out = String::new();
+    let mut done = part.start;
+    let mut replace = |range: Range<usize>, with: &str| {
+        if range.start < part.end && range.end > part.start {
+            out.push_str(&text[done..range.start.max(done)]);
+            out.push_str(with);
+            done = range.end.min(part.end);
+        }
+    };
+    for region in regions(text) {
+        match region {
+            Region::Table { whole, .. } => replace(whole, "\n"),
+            Region::Prose(range) => {
+                for reference in references(text, &range) {
+                    replace(reference.range, "x");
+                }
+            }
+        }
+    }
+    out.push_str(&text[done..part.end]);
+    Cow::Owned(out)
+}
+
+/// Six significant digits, but all of those before the point.
+pub fn format_number(value: f64) -> String {
+    let rounded = if value.fract() == 0.0 {
+        value
+    } else if value.abs() >= 1e6 {
+        value.round()
+    } else {
+        format!("{value:.5e}").parse().unwrap_or(value)
+    };
+    // Adding zero turns -0 into 0.
+    format!("{}", rounded + 0.0)
+}
+
+fn line_at(text: &str, at: usize) -> usize {
+    text[..at].matches('\n').count() + 1
+}
+
+// ---- The parts of a note ----
+
+#[derive(Debug, PartialEq)]
+enum Region {
+    /// Ordinary text, without code and math.
+    Prose(Range<usize>),
+    Table {
+        whole: Range<usize>,
+        /// Without the first and last line.
+        body: Range<usize>,
+        closed: bool,
+    },
+}
+
+/// The start of a code block.
+struct Fence {
+    mark: char,
+    length: usize,
+    /// Inside a quote with `>`.
+    quoted: bool,
+    table: bool,
+    start: usize,
+    body: usize,
+}
+
+/// Leaves out code and math, except for tables.
+fn regions(text: &str) -> Vec<Region> {
+    let mut regions = Vec::new();
+    let mut open: Option<Fence> = None;
+    let mut prose = 0;
+    let mut next = 0;
+    for line in text.split_inclusive('\n') {
+        let start = next;
+        next += line.len();
+        let unquoted = line.trim_start_matches([' ', '\t', '>']);
+        let quoted = line.trim_start().starts_with('>');
+        if let Some(fence) = &open {
+            if quoted || !fence.quoted {
+                let line = if fence.quoted { unquoted } else { line };
+                let line = line.trim();
+                if line.len() >= fence.length && line.chars().all(|c| c == fence.mark) {
+                    if fence.table {
+                        regions.push(Region::Table {
+                            whole: fence.start..next,
+                            body: fence.body..start,
+                            closed: true,
+                        });
+                    }
+                    open = None;
+                    prose = next;
+                }
+                continue;
+            }
+            // The quote is over, and the code block with it.
+            open = None;
+            prose = start;
+        }
+        let Some(mark) = unquoted.chars().next().filter(|c| "`~".contains(*c)) else {
+            continue;
+        };
+        let info = unquoted.trim_start_matches(mark);
+        let length = unquoted.len() - info.len();
+        // With another backtick, it is code within a line.
+        if length >= 3 && !(mark == '`' && info.contains('`')) {
+            add_prose(text, prose..start, &mut regions);
+            open = Some(Fence {
+                mark,
+                length,
+                quoted,
+                table: mark == '`' && !quoted && info.trim() == "table",
+                start,
+                body: next,
+            });
+        }
+    }
+    match open {
+        None => add_prose(text, prose..text.len(), &mut regions),
+        Some(fence) if fence.table => regions.push(Region::Table {
+            whole: fence.start..text.len(),
+            body: fence.body..text.len(),
+            closed: false,
+        }),
+        Some(_) => {}
+    }
+    regions
+}
+
+/// Adds the text between inline code and math.
+fn add_prose(text: &str, range: Range<usize>, regions: &mut Vec<Region>) {
+    let bytes = &text.as_bytes()[..range.end];
+    let mut add = |range: Range<usize>| {
+        if !range.is_empty() {
+            regions.push(Region::Prose(range));
+        }
+    };
+    let mut from = range.start;
+    let mut at = range.start;
+    let mut paragraph_end = range.start;
+    // What is known to have no end before a certain place, so nothing is searched twice.
+    let mut no_code: HashMap<usize, usize> = HashMap::new();
+    let (mut no_math, mut no_block) = (0, false);
+    while at < range.end {
+        if at >= paragraph_end {
+            paragraph_end = end_of_paragraph(bytes, at);
+        }
+        let mut length = 1;
+        let end = match bytes[at] {
+            b'\\' => {
+                // The next character is only itself.
+                length = if bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) {
+                    2
+                } else {
+                    1
+                };
+                None
+            }
+            b'`' => {
+                length = run_length(bytes, at);
+                if no_code.get(&length) == Some(&paragraph_end) {
+                    None
+                } else {
+                    let end = end_of_code(&bytes[..paragraph_end], at + length, length);
+                    if end.is_none() {
+                        no_code.insert(length, paragraph_end);
+                    }
+                    end
+                }
+            }
+            b'$' if bytes.get(at + 1) == Some(&b'$') => {
+                length = 2;
+                let end = if no_block {
+                    None
+                } else {
+                    text[at + 2..range.end].find("$$").map(|i| at + i + 4)
+                };
+                no_block = end.is_none();
+                end
+            }
+            b'$' if bytes.get(at + 1).is_some_and(|b| !b.is_ascii_whitespace())
+                && no_math != paragraph_end =>
+            {
+                let end = end_of_math(&bytes[..paragraph_end], at + 1);
+                if end.is_none() {
+                    no_math = paragraph_end;
+                }
+                end
+            }
+            _ => None,
+        };
+        if let Some(end) = end {
+            add(from..at);
+            from = end;
+            at = end;
+        } else {
+            at += length;
+        }
+    }
+    add(from..range.end);
+}
+
+/// The next empty line, or the end.
+fn end_of_paragraph(bytes: &[u8], from: usize) -> usize {
+    let mut empty = false;
+    for (i, byte) in bytes.iter().enumerate().skip(from) {
+        match byte {
+            b'\n' if empty => return i + 1,
+            b'\n' => empty = true,
+            b' ' | b'\t' => {}
+            _ => empty = false,
+        }
+    }
+    bytes.len()
+}
+
+fn run_length(bytes: &[u8], at: usize) -> usize {
+    bytes[at..].iter().take_while(|b| **b == b'`').count()
+}
+
+/// Inline code ends with as many backticks as it starts with.
+fn end_of_code(bytes: &[u8], mut at: usize, length: usize) -> Option<usize> {
+    while at < bytes.len() {
+        if bytes[at] == b'`' {
+            let run = run_length(bytes, at);
+            at += run;
+            if run == length {
+                return Some(at);
+            }
+        } else {
+            at += 1;
+        }
+    }
+    None
+}
+
+/// Tells math from prices: there is no space before the last `$`, and no digit after it.
+fn end_of_math(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut at = start;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\\' => at += 1,
+            b'$' if at > start
+                && !bytes[at - 1].is_ascii_whitespace()
+                && !bytes.get(at + 1).is_some_and(u8::is_ascii_digit) =>
+            {
+                return Some(at + 1);
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    None
+}
+
+/// A variable, in this note or another one.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct Source {
+    link: Option<String>,
+    name: String,
+}
+
+/// `{name}` or `{name = value}` in the text.
+struct Reference {
+    range: Range<usize>,
+    source: Source,
+    name_end: usize,
+    /// Where the old value is, or where it goes, if there is a `=`.
+    value: Option<Range<usize>>,
+}
+
+fn references<'a>(text: &'a str, range: &Range<usize>) -> impl Iterator<Item = Reference> + 'a {
+    let offset = range.start;
+    REFERENCE
+        .captures_iter(&text[range.clone()])
+        .filter_map(move |found| {
+            let whole = found.get(0)?.range();
+            let name = found.get(2)?;
+            let value = found.get(3).map(|value| {
+                let trimmed = value.as_str().trim();
+                if trimmed.is_empty() {
+                    return Some(value.range());
+                }
+                let start = value.start() + value.as_str().find(trimmed)?;
+                RESULT
+                    .is_match(trimmed)
+                    .then(|| start..start + trimmed.len())
+            });
+            let value = match value {
+                Some(None) => return None, // Other text after the "=".
+                Some(Some(value)) => Some(value.start + offset..value.end + offset),
+                None => None,
+            };
+            Some(Reference {
+                range: whole.start + offset..whole.end + offset,
+                source: Source {
+                    link: found.get(1).map(|link| link.as_str().to_owned()),
+                    name: name.as_str().to_owned(),
+                },
+                name_end: name.end() + offset,
+                value,
+            })
+        })
+}
+
+// ---- Tables ----
+
+struct Note {
+    key: PathBuf,
+    variables: Vec<Variable>,
+    /// The first variable of each name.
+    names: HashMap<String, usize>,
+    /// Lines that don't even have a name.
+    bad_lines: Vec<(usize, String)>,
+    /// The line of a table block without an end.
+    unclosed: Option<usize>,
+}
+
+struct Variable {
+    name: String,
+    line: usize,
+    formula: Result<Formula, String>,
+    /// Other lines that define the same name.
+    again: Vec<usize>,
+    slot: Option<Slot>,
+}
+
+/// Where the result goes.
+enum Slot {
+    New {
+        at: usize,
+        before_comment: bool,
+    },
+    Result(Range<usize>),
+    /// A plain number needs no result, so this is removed.
+    OldNumber(Range<usize>),
+}
+
+impl Note {
+    fn read(key: &Path, text: &str) -> Self {
+        let mut note = Self {
+            key: key.to_owned(),
+            variables: Vec::new(),
+            names: HashMap::new(),
+            bad_lines: Vec::new(),
+            unclosed: None,
+        };
+        for region in regions(text) {
+            let Region::Table {
+                whole,
+                body,
+                closed,
+            } = region
+            else {
+                continue;
+            };
+            let mut line = line_at(text, whole.start);
+            if !closed {
+                note.unclosed = Some(line);
+                break;
+            }
+            let mut start = body.start;
+            for content in text[body].split_inclusive('\n') {
+                line += 1;
+                match read_line(content, start) {
+                    Ok(None) => {}
+                    Ok(Some((name, formula, slot))) => note.add(name, line, formula, slot),
+                    Err(message) => note.bad_lines.push((line, message)),
+                }
+                start += content.len();
+            }
+        }
+        note
+    }
+
+    fn add(
+        &mut self,
+        name: String,
+        line: usize,
+        formula: Result<Formula, String>,
+        slot: Option<Slot>,
+    ) {
+        if let Some(first) = self.names.get(&name) {
+            self.variables[*first].again.push(line);
+        } else {
+            self.names.insert(name.clone(), self.variables.len());
+        }
+        self.variables.push(Variable {
+            name,
+            line,
+            formula,
+            again: Vec::new(),
+            slot,
+        });
+    }
+
+    fn file_name(&self) -> String {
+        let name = self.key.file_name().unwrap_or_default();
+        name.to_string_lossy().into_owned()
+    }
+}
+
+type Line = (String, Result<Formula, String>, Option<Slot>);
+
+/// Reads `name = expression    //result  # comment`. `offset` is where the line is in the text.
+fn read_line(line: &str, offset: usize) -> Result<Option<Line>, String> {
+    let line = line.trim_end();
+    if line.is_empty() || line.trim_start().starts_with('#') {
+        return Ok(None);
+    }
+    let (slashes, comment) = split_line(line);
+    let content = &line[..slashes.unwrap_or(comment)];
+    let Some((name, expression)) = content.split_once('=') else {
+        return Err("expected \"name = expression\"".to_owned());
+    };
+    let name = name.trim();
+    if NAME
+        .find(name)
+        .is_none_or(|found| found.end() != name.len())
+    {
+        return Err(format!("\"{name}\" can't be used as a name"));
+    }
+    let end = content.trim_end().len();
+    let expression = expression.trim();
+    let is_number = RESULT.is_match(expression);
+    // What is between "//" and the comment.
+    let result = slashes.map(|at| {
+        let result = &line[at + 2..comment];
+        let trimmed = result.trim();
+        if trimmed.is_empty() {
+            at + 2..at + 2
+        } else {
+            let start = at + 2 + result.len() - result.trim_start().len();
+            start..start + trimmed.len()
+        }
+    });
+    let mut formula = Formula::parse(expression);
+    let slot = match result {
+        Some(result) if RESULT.is_match(&line[result.clone()]) => Some(if is_number {
+            Slot::OldNumber(offset + end..offset + result.end)
+        } else {
+            Slot::Result(offset + result.start..offset + result.end)
+        }),
+        _ if is_number => None,
+        Some(result) if result.is_empty() => {
+            Some(Slot::Result(offset + result.start..offset + result.end))
+        }
+        Some(_) => {
+            formula = formula.and(Err(USE_HASH.to_owned()));
+            None
+        }
+        None => Some(Slot::New {
+            at: offset + end,
+            before_comment: line[end..].starts_with('#'),
+        }),
+    };
+    if name == "pi" {
+        formula = Err("\"pi\" already has a value".to_owned());
+    }
+    Ok(Some((name.to_owned(), formula, slot)))
+}
+
+/// Where the first `//` is, and where the comment starts. Links can have a `#` themselves.
+fn split_line(line: &str) -> (Option<usize>, usize) {
+    let mut slashes = None;
+    let mut at = 0;
+    while let Some(i) = line[at..].find(['[', '/', '#']) {
+        at += i;
+        let rest = &line[at..];
+        if let (None, Some(link)) = (slashes, LINK.find(rest)) {
+            at += link.end();
+        } else if rest.starts_with('#') {
+            return (slashes, at);
+        } else {
+            if slashes.is_none() && rest.starts_with("//") {
+                slashes = Some(at);
+            }
+            at += 1;
+        }
+    }
+    (slashes, line.len())
+}
+
+// ---- Formulas ----
+
+/// Steps that work on a stack of numbers. Unlike a tree, they need no recursion.
+#[derive(Clone, Debug, PartialEq)]
+enum Step {
+    Number(f64),
+    /// One of the formula's sources.
+    Source(usize),
+    Negate,
+    Percent,
+    Operator(char),
+    Call(Function, usize),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Function {
+    Sqrt,
+    Abs,
+    Min,
+    Max,
+    Round,
+    Floor,
+    Ceil,
+    Sin,
+    Cos,
+    Tan,
+    Rad,
+}
+
+impl Function {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "sqrt" => Self::Sqrt,
+            "abs" => Self::Abs,
+            "min" => Self::Min,
+            "max" => Self::Max,
+            "round" => Self::Round,
+            "floor" => Self::Floor,
+            "ceil" => Self::Ceil,
+            "sin" => Self::Sin,
+            "cos" => Self::Cos,
+            "tan" => Self::Tan,
+            "rad" => Self::Rad,
+            _ => return None,
+        })
+    }
+
+    /// There is always at least one value.
+    fn call(self, values: &[f64]) -> f64 {
+        let x = values[0];
+        // pi can't be exact, so sin(pi) would be a tiny number instead of 0.
+        let exact = |result: f64| {
+            if result.abs() < f64::EPSILON * x.abs() {
+                0.0
+            } else {
+                result
+            }
+        };
+        match self {
+            Self::Sqrt => x.sqrt(),
+            Self::Abs => x.abs(),
+            Self::Min => values.iter().copied().fold(x, f64::min),
+            Self::Max => values.iter().copied().fold(x, f64::max),
+            Self::Round => x.round(),
+            Self::Floor => x.floor(),
+            Self::Ceil => x.ceil(),
+            Self::Sin => exact(x.sin()),
+            Self::Cos => exact(x.cos()),
+            Self::Tan if exact(x.cos()) == 0.0 => f64::INFINITY,
+            Self::Tan => exact(x.tan()),
+            Self::Rad => x.to_radians(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct Formula {
+    steps: Vec<Step>,
+    sources: Vec<Source>,
+}
+
+impl Formula {
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut parser = Parser {
+            rest: text,
+            last: "=",
+            depth: 0,
+            formula: Self::default(),
+        };
+        parser.sum()?;
+        match parser.token()? {
+            "" => Ok(parser.formula),
+            token if is_value(token) => Err(format!("expected an operator before \"{token}\"")),
+            token => Err(format!("unexpected \"{token}\"")),
+        }
+    }
+
+    /// `values` are those of the sources.
+    fn compute(&self, values: &[f64]) -> Result<f64, String> {
+        let mut stack: Vec<f64> = Vec::new();
+        let broken = || "this can't be calculated".to_owned();
+        for step in &self.steps {
+            let result = match step {
+                Step::Number(number) => *number,
+                Step::Source(i) => values[*i],
+                Step::Negate => -stack.pop().ok_or_else(broken)?,
+                Step::Percent => stack.pop().ok_or_else(broken)? / 100.0,
+                Step::Operator(operator) => {
+                    let right = stack.pop().ok_or_else(broken)?;
+                    let left = stack.pop().ok_or_else(broken)?;
+                    match operator {
+                        '+' => left + right,
+                        '-' => left - right,
+                        '*' => left * right,
+                        '/' if right == 0.0 => return Err("division by zero".to_owned()),
+                        '/' => left / right,
+                        _ => left.powf(right),
+                    }
+                }
+                Step::Call(function, count) => {
+                    let first = stack.len().checked_sub(*count).ok_or_else(broken)?;
+                    let result = function.call(&stack[first..]);
+                    stack.truncate(first);
+                    result
+                }
+            };
+            if !result.is_finite() {
+                return Err("the result is not a finite number".to_owned());
+            }
+            stack.push(result);
+        }
+        stack.pop().ok_or_else(broken)
+    }
+}
+
+fn is_value(token: &str) -> bool {
+    token.starts_with(|c: char| c.is_alphanumeric() || "_.[(".contains(c))
+}
+
+struct Parser<'a> {
+    rest: &'a str,
+    /// The last token, for messages.
+    last: &'a str,
+    depth: usize,
+    formula: Formula,
+}
+
+impl<'a> Parser<'a> {
+    /// The next token, without taking it. Empty at the end.
+    fn token(&mut self) -> Result<&'a str, String> {
+        self.rest = self.rest.trim_start();
+        let rest = self.rest;
+        let Some(first) = rest.chars().next() else {
+            return Ok("");
+        };
+        let found = [&NUMBER, &NAME, &LINK]
+            .into_iter()
+            .find_map(|p| p.find(rest));
+        if let Some(found) = found {
+            Ok(found.as_str())
+        } else if "+-*/^%(),.".contains(first) {
+            Ok(&rest[..1])
+        } else {
+            Err(format!("unexpected \"{first}\""))
+        }
+    }
+
+    fn take(&mut self, token: &'a str) {
+        self.rest = &self.rest[token.len()..];
+        self.last = token;
+    }
+
+    /// Takes the next token if it is one of these.
+    fn take_if(&mut self, tokens: &[&str]) -> Result<Option<char>, String> {
+        let token = self.token()?;
+        if !tokens.contains(&token) {
+            return Ok(None);
+        }
+        self.take(token);
+        Ok(token.chars().next())
+    }
+
+    fn expect(&mut self, token: &str) -> Result<(), String> {
+        match self.take_if(&[token])? {
+            Some(_) => Ok(()),
+            None => Err(format!("expected \"{token}\" after \"{}\"", self.last)),
+        }
+    }
+
+    fn add(&mut self, step: Step) {
+        self.formula.steps.push(step);
+    }
+
+    fn sum(&mut self) -> Result<(), String> {
+        self.product()?;
+        while let Some(operator) = self.take_if(&["+", "-"])? {
+            self.product()?;
+            self.add(Step::Operator(operator));
+        }
+        Ok(())
+    }
+
+    fn product(&mut self) -> Result<(), String> {
+        self.signed()?;
+        while let Some(operator) = self.take_if(&["*", "/"])? {
+            self.signed()?;
+            self.add(Step::Operator(operator));
+        }
+        Ok(())
+    }
+
+    /// `-2^2` is -4, and `2^-1` is possible.
+    fn signed(&mut self) -> Result<(), String> {
+        // Everything that is nested comes through here.
+        self.depth += 1;
+        if self.depth > MAX_DEPTH {
+            return Err("too many brackets or signs within each other".to_owned());
+        }
+        if self.take_if(&["-"])?.is_some() {
+            self.signed()?;
+            self.add(Step::Negate);
+        } else {
+            self.value()?;
+            while self.take_if(&["%"])?.is_some() {
+                self.add(Step::Percent);
+            }
+            if self.take_if(&["^"])?.is_some() {
+                self.signed()?;
+                self.add(Step::Operator('^'));
+            }
+        }
+        self.depth -= 1;
+        Ok(())
+    }
+
+    fn value(&mut self) -> Result<(), String> {
+        let token = self.token()?;
+        if token == "(" {
+            self.take(token);
+            self.sum()?;
+            return self.expect(")");
+        }
+        if !is_value(token) || token == "." {
+            return Err(format!("expected a value after \"{}\"", self.last));
+        }
+        self.take(token);
+        if let Some(link) = LINK.captures(token) {
+            self.expect(".")?;
+            let name = self.token()?;
+            if !NAME.is_match(name) {
+                return Err(format!("expected a name after \"{token}.\""));
+            }
+            self.take(name);
+            self.source(Some(link[1].to_owned()), name);
+        } else if let Ok(number) = token.parse() {
+            // Rust also reads "inf" and "nan" as numbers.
+            if NAME.is_match(token) {
+                self.name(token)?;
+            } else {
+                self.add(Step::Number(number));
+            }
+        } else {
+            self.name(token)?;
+        }
+        Ok(())
+    }
+
+    fn name(&mut self, name: &str) -> Result<(), String> {
+        if self.take_if(&["("])?.is_some() {
+            let Some(function) = Function::from_name(name) else {
+                return Err(format!("there is no function \"{name}\""));
+            };
+            let mut count = 1;
+            self.sum()?;
+            while self.take_if(&[","])?.is_some() {
+                self.sum()?;
+                count += 1;
+            }
+            self.expect(")")?;
+            if count > 1 && !matches!(function, Function::Min | Function::Max) {
+                return Err(format!("\"{name}\" takes one value"));
+            }
+            self.add(Step::Call(function, count));
+        } else if name == "pi" {
+            self.add(Step::Number(PI));
+        } else {
+            self.source(None, name);
+        }
+        Ok(())
+    }
+
+    fn source(&mut self, link: Option<String>, name: &str) {
+        self.add(Step::Source(self.formula.sources.len()));
+        self.formula.sources.push(Source {
+            link,
+            name: name.to_owned(),
+        });
+    }
+}
+
+// ---- Calculating ----
+
+/// The note and the variable in it. The note being calculated is the first.
+type VariableId = (usize, usize);
+
+#[derive(Clone, Copy)]
+enum State {
+    Busy,
+    Done(f64),
+    /// The reason is among the problems.
+    Failed,
+}
+
+struct Problem {
+    note: usize,
+    line: usize,
+    message: String,
+}
+
+struct Calc<'a, 'b> {
+    notes: Vec<Note>,
+    /// Which note a link leads to, for each note that has it.
+    links: HashMap<(usize, String), Result<usize, String>>,
+    states: HashMap<VariableId, State>,
+    problems: Vec<Problem>,
+    fetch: &'a mut Fetch<'b>,
+}
+
+/// A variable that waits for its sources.
+struct Waiting {
+    id: VariableId,
+    values: Vec<f64>,
+    /// How many sources have been looked at.
+    seen: usize,
+    failed: bool,
+}
+
+impl Calc<'_, '_> {
+    fn problem(&mut self, note: usize, line: usize, message: String) {
+        self.problems.push(Problem {
+            note,
+            line,
+            message,
+        });
+    }
+
+    /// All problems, first those of the note itself.
+    fn messages(mut self) -> Vec<String> {
+        self.problems.sort_by_key(|p| (p.note, p.line));
+        let mut messages: Vec<_> = self
+            .problems
+            .iter()
+            .map(|p| match p.note {
+                0 => format!("Line {}: {}", p.line, p.message),
+                note => {
+                    let name = self.notes[note].file_name();
+                    format!("{name}, line {}: {}", p.line, p.message)
+                }
+            })
+            .collect();
+        let mut seen = HashSet::new();
+        messages.retain(|message| seen.insert(message.clone()));
+        messages
+    }
+
+    /// Reads another note when it is first needed.
+    fn note(&mut self, from: usize, link: &str) -> Result<usize, String> {
+        let place = (from, link.to_owned());
+        if let Some(known) = self.links.get(&place) {
+            return known.clone();
+        }
+        let note = (self.fetch)(&self.notes[from].key, link).map(|(key, text)| {
+            let known = self.notes.iter().position(|note| note.key == key);
+            known.unwrap_or_else(|| {
+                self.notes.push(Note::read(&key, &text));
+                self.notes.len() - 1
+            })
+        });
+        self.links.insert(place, note.clone());
+        note
+    }
+
+    fn look_up(&mut self, from: usize, source: &Source, line: usize) -> Option<VariableId> {
+        let note = match &source.link {
+            None => from,
+            Some(link) => match self.note(from, link) {
+                Ok(note) => note,
+                Err(message) => {
+                    self.problem(from, line, message);
+                    return None;
+                }
+            },
+        };
+        let name = &source.name;
+        if let Some(variable) = self.notes[note].names.get(name) {
+            return Some((note, *variable));
+        }
+        if let Some(line) = self.notes[note].unclosed {
+            // It is probably in there.
+            self.problem(note, line, NO_END.to_owned());
+        } else if note == from {
+            self.problem(from, line, format!("\"{name}\" is not defined"));
+        } else {
+            let file = self.notes[note].file_name();
+            self.problem(from, line, format!("\"{name}\" is not defined in {file}"));
+        }
+        None
+    }
+
+    /// The value of a variable, after those it needs. Without recursion, as there can be
+    /// thousands in a row.
+    fn evaluate(&mut self, id: VariableId) -> Option<f64> {
+        let waiting = |id| Waiting {
+            id,
+            values: Vec::new(),
+            seen: 0,
+            failed: false,
+        };
+        let mut stack = Vec::new();
+        if !self.states.contains_key(&id) {
+            self.states.insert(id, State::Busy);
+            stack.push(waiting(id));
+        }
+        while let Some(top) = stack.last_mut() {
+            let (note, index) = top.id;
+            let variable = &self.notes[note].variables[index];
+            let line = variable.line;
+            let source = match &variable.formula {
+                Ok(formula) => formula.sources.get(top.seen).cloned(),
+                Err(_) => None,
+            };
+            if let Some(source) = source {
+                let needed = self.look_up(note, &source, line);
+                let state = needed.map(|id| (id, self.states.get(&id).copied()));
+                match state {
+                    Some((id, None)) => {
+                        self.states.insert(id, State::Busy);
+                        stack.push(waiting(id));
+                        continue; // Comes back to this source later.
+                    }
+                    Some((_, Some(State::Done(value)))) => top.values.push(value),
+                    Some((id, Some(State::Busy))) => {
+                        top.failed = true;
+                        self.report_circle(&stack, id);
+                    }
+                    Some((_, Some(State::Failed))) | None => top.failed = true,
+                }
+                if let Some(top) = stack.last_mut() {
+                    top.seen += 1;
+                }
+                continue;
+            }
+            let result = match &variable.formula {
+                Ok(_) if top.failed => None,
+                Ok(formula) => Some(formula.compute(&top.values)),
+                Err(message) => Some(Err(message.clone())),
+            };
+            let twice: Vec<_> = variable
+                .again
+                .iter()
+                .map(|again| {
+                    let name = &variable.name;
+                    let message = format!("\"{name}\" is already defined on line {line}");
+                    (*again, message)
+                })
+                .collect();
+            let state = match result {
+                Some(Ok(value)) if twice.is_empty() => State::Done(value),
+                Some(Err(message)) => {
+                    self.problem(note, line, message);
+                    State::Failed
+                }
+                _ => State::Failed,
+            };
+            for (line, message) in twice {
+                self.problem(note, line, message);
+            }
+            self.states.insert((note, index), state);
+            stack.pop();
+        }
+        match self.states.get(&id) {
+            Some(State::Done(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn report_circle(&mut self, stack: &[Waiting], first: VariableId) {
+        let start = stack.iter().position(|w| w.id == first).unwrap_or(0);
+        let ids = stack[start..].iter().map(|w| w.id).chain([first]);
+        let names: Vec<_> = ids
+            .map(|(note, variable)| {
+                let name = &self.notes[note].variables[variable].name;
+                if note == 0 {
+                    name.clone()
+                } else {
+                    let file = self.notes[note].file_name();
+                    let file = file.strip_suffix(".md").unwrap_or(&file);
+                    format!("[[{file}]].{name}")
+                }
+            })
+            .collect();
+        let line = self.notes[first.0].variables[first.1].line;
+        let message = format!("circular: {}", names.join(" > "));
+        self.problem(first.0, line, message);
+    }
+}
+
+#[cfg(test)]
+mod tests;

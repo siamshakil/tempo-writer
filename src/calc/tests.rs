@@ -1,0 +1,347 @@
+use super::*;
+
+/// Calculates the first note. The others can be linked to.
+fn run(notes: &[(&str, &str)]) -> Result<(String, Outcome), Vec<String>> {
+    let mut fetch = |_: &Path, link: &str| {
+        let note = notes.iter().find(|(name, _)| *name == link);
+        note.map(|(name, text)| (PathBuf::from(format!("{name}.md")), (*text).to_owned()))
+            .ok_or_else(|| format!("note \"{link}\" not found"))
+    };
+    let text = notes[0].1;
+    let key = PathBuf::from(format!("{}.md", notes[0].0));
+    calculate(&key, text, &mut fetch).map(|outcome| (apply(text, &outcome.edits), outcome))
+}
+
+fn calc(text: &str) -> String {
+    let result = run(&[("main", text)]).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+    // A second run changes nothing.
+    let again = run(&[("main", &result.0)]).unwrap();
+    assert_eq!(again.1.edits, [], "{}", result.0);
+    result.0
+}
+
+fn errors(text: &str) -> Vec<String> {
+    run(&[("main", text)]).expect_err(text)
+}
+
+fn table(lines: &str) -> String {
+    format!("```table\n{lines}\n```\n")
+}
+
+/// The result of one formula.
+fn value(formula: &str) -> String {
+    let out = calc(&table(&format!("x = {formula}")));
+    let line = out.lines().nth(1).unwrap();
+    line.split_once("    //").expect(line).1.to_owned()
+}
+
+fn error(formula: &str) -> String {
+    let errors = errors(&table(&format!("x = {formula}")));
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    errors[0].strip_prefix("Line 2: ").unwrap().to_owned()
+}
+
+#[test]
+fn t1_t2_t3_results_in_the_table_and_the_text() {
+    let text = "```table\nvar = 56\nvar2 = var * 5%\n```\nIt is {var2}.\n";
+    let out = calc(text);
+    assert_eq!(
+        out,
+        "```table\nvar = 56\nvar2 = var * 5%    //2.8\n```\nIt is {var2 = 2.8}.\n"
+    );
+    let out = calc(&out.replace("56", "100"));
+    assert!(out.contains("5%    //5\n") && out.contains("{var2 = 5}"));
+}
+
+#[test]
+fn the_example_in_the_prd() {
+    let main = "```table\n# plate\nvar = 10\nvar2 = var * 5\nthk = [[motor-plate]].thickness\n```\n\n\
+        We need {var2} hours. The plate is {thk} mm, the motor side \
+        {[[motor-plate]].thickness} mm.\n";
+    let other = table("thickness = 6");
+    let (out, outcome) = run(&[("main", main), ("motor-plate", &other)]).unwrap();
+    assert_eq!(
+        out,
+        "```table\n# plate\nvar = 10\nvar2 = var * 5    //50\nthk = [[motor-plate]].thickness    //6\n\
+        ```\n\nWe need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side \
+        {[[motor-plate]].thickness = 6} mm.\n"
+    );
+    assert_eq!((outcome.edits.len(), outcome.warnings), (5, 0));
+}
+
+#[test]
+fn formulas() {
+    for (formula, expected) in [
+        ("1 + 2 * 3", "7"),
+        ("(1 + 2) * 3", "9"),
+        ("10 - 4 - 3", "3"),
+        ("100 / 10 / 5", "2"),
+        ("2 ^ 3 ^ 2", "512"),
+        ("-2^2", "-4"),
+        ("2^-1", "0.5"),
+        ("3 * -2", "-6"),
+        ("--2", "2"),
+        ("5%", "0.05"),
+        ("10 + 5%", "10.05"),
+        ("(20 + 30)%", "0.5"),
+        ("sqrt(16) + abs(-3)", "7"),
+        ("min(3, 1, 2) + max(3, 1, 2)", "4"),
+        ("round(2.5) + floor(2.9) + ceil(2.1)", "8"),
+        ("sin(rad(30))", "0.5"),
+        ("sin(pi) + cos(rad(90)) + tan(pi)", "0"),
+        ("sin(1e-20) * 1e20", "1"),
+        ("tan(rad(45))", "1"),
+        (".5 + 1.", "1.5"),
+        ("1.5e3 * 1", "1500"),
+    ] {
+        assert_eq!(value(formula), expected, "{formula}");
+    }
+}
+
+#[test]
+fn numbers_are_short_but_keep_their_size() {
+    for (number, expected) in [
+        (0.1 + 0.2, "0.3"),
+        (1.0 / 3.0, "0.333333"),
+        (2.0 / 3.0 * 1000.0, "666.667"),
+        (1_234_567.0, "1234567"),
+        (1_234_567.8, "1234568"),
+        (123_456.7, "123457"),
+        (999_999.7, "1000000"),
+        (-0.0, "0"),
+        (-2.50, "-2.5"),
+        (0.000_012_345_678, "0.0000123457"),
+        (3.000_000_000_000_000_4, "3"),
+        (1e15, "1000000000000000"),
+    ] {
+        assert_eq!(format_number(number), expected);
+    }
+}
+
+#[test]
+fn t5_order_does_not_matter_even_between_tables() {
+    let out = calc("```table\nb = a * 2\n```\n{a} {b}\n```table\na = 3\n```");
+    assert!(out.contains("b = a * 2    //6\n") && out.contains("{a = 3} {b = 6}"));
+}
+
+#[test]
+fn t6_circles_are_reported_once() {
+    assert_eq!(
+        errors(&table("a = b\nb = a\nc = a + b\nd = d")),
+        ["Line 2: circular: a > b > a", "Line 5: circular: d > d"]
+    );
+}
+
+#[test]
+fn t7_all_errors_are_listed() {
+    let text = "```table\nvar = 5\nx = nope * 2\ny = 3 *\nz = 1 / 0\nvar = 6\nw = y + 1\nwhat\n2b = 3\n\
+        ```\n{var} {gone = 5} {[[no]].x}\n";
+    assert_eq!(
+        errors(text),
+        [
+            "Line 3: \"nope\" is not defined",
+            "Line 4: expected a value after \"*\"",
+            "Line 5: division by zero",
+            "Line 6: \"var\" is already defined on line 2",
+            "Line 8: expected \"name = expression\"",
+            "Line 9: \"2b\" can't be used as a name",
+            "Line 11: \"gone\" is not defined",
+            "Line 11: note \"no\" not found",
+        ]
+    );
+}
+
+#[test]
+fn formulas_that_cannot_be_read() {
+    for (formula, expected) in [
+        ("", "expected a value after \"=\""),
+        ("2 * (3 + 4", "expected \")\" after \"4\""),
+        ("2 3", "expected an operator before \"3\""),
+        ("10 % 3", "expected an operator before \"3\""),
+        ("2)", "unexpected \")\""),
+        ("2 & 3", "unexpected \"&\""),
+        ("foo(3)", "there is no function \"foo\""),
+        ("sqrt(1, 2)", "\"sqrt\" takes one value"),
+        ("min()", "expected a value after \"(\""),
+        ("[[a]] + 1", "expected \".\" after \"[[a]]\""),
+        ("sqrt(-1)", "the result is not a finite number"),
+        ("tan(rad(90))", "the result is not a finite number"),
+        ("10^400", "the result is not a finite number"),
+        ("1 / (2 - 2)", "division by zero"),
+        ("inf + 1", "\"inf\" is not defined"),
+    ] {
+        assert_eq!(error(formula), expected, "{formula}");
+    }
+    let deep = "(".repeat(100_000);
+    assert!(error(&deep).starts_with("too many brackets"));
+    assert_eq!(value(&vec!["1"; 50_000].join("+")), "50000");
+}
+
+#[test]
+fn thousands_of_variables_in_a_row() {
+    let lines: Vec<_> = (0..20_000)
+        .map(|i| format!("v{i} = v{} + 1", i + 1))
+        .collect();
+    let text = table(&format!("{}\nv20000 = 0", lines.join("\n")));
+    let (out, _) = run(&[("main", &text)]).unwrap();
+    assert!(out.contains("v0 = v1 + 1    //20000\n"));
+}
+
+#[test]
+fn results_and_comments_in_a_table() {
+    for (line, expected) in [
+        ("x = 2*3", "x = 2*3    //6"),
+        ("x = 2*3  //5", "x = 2*3  //6"),
+        ("x = 2*3//", "x = 2*3//6"),
+        ("x = 2*3 // 5", "x = 2*3 // 6"),
+        ("x = 2*3  # six", "x = 2*3    //6  # six"),
+        ("x = 2*3# six", "x = 2*3    //6  # six"),
+        (
+            "x = 2*3    //5  # see http://a.b",
+            "x = 2*3    //6  # see http://a.b",
+        ),
+        ("x = 2*3  # http://a.b", "x = 2*3    //6  # http://a.b"),
+        ("x = 10", "x = 10"),
+        ("x = -10", "x = -10"),
+        ("x = 10    //9", "x = 10"),
+        ("x = 10    //9  # c", "x = 10  # c"),
+        ("x = 10 // my note", "x = 10 // my note"),
+        ("  # only // text", "  # only // text"),
+        ("", ""),
+    ] {
+        assert_eq!(calc(&table(line)), table(expected));
+    }
+}
+
+#[test]
+fn t13_other_text_after_slashes_is_kept() {
+    assert_eq!(error("2 * 3 // my note"), "Use # for comments");
+}
+
+#[test]
+fn t12_code_and_math_are_left_alone() {
+    let table = "```table\nx = 1 + 1    //2\n```\n";
+    for text in [
+        "`{x}` and ``a ` {x}``",
+        "$a {x} b$ and $$\n{x}\n\n{x}$$",
+        "```\n{x}\n```",
+        "~~~rust\n{x}\n```\n{x}\n~~~",
+        "````markdown\n```table\nx = 5\n```\n{x}\n````",
+        "> ```\n> {x}\n> ```",
+        "{x y} {x = five} {} {1} {x-1}",
+        "```\n{x}",
+    ] {
+        let text = format!("{table}{text}");
+        assert_eq!(calc(&text), text);
+    }
+    // These only look like code or math.
+    for text in [
+        "costs $5, {x}, $6",
+        "a ` b {x}",
+        r"\$a {x} b$",
+        "`a\n\n{x} `",
+        "> ```\n{x}",
+    ] {
+        let out = calc(&format!("{table}{text}"));
+        assert!(out.ends_with(&text.replace("{x}", "{x = 2}")), "{out}");
+    }
+}
+
+#[test]
+fn only_the_value_in_the_text_changes() {
+    let table = "```table\nx = 1 + 1    //2\n```\n";
+    for (old, new) in [
+        ("{x=5}", "{x=2}"),
+        ("{x =   -5.5 }", "{x =   2 }"),
+        ("{x = }", "{x = 2}"),
+        ("{x=}", "{x= 2}"),
+        ("{ x }", "{ x = 2}"),
+    ] {
+        assert_eq!(calc(&format!("{table}{old}")), format!("{table}{new}"));
+    }
+}
+
+#[test]
+fn unknown_names_may_be_ordinary_text() {
+    let text = table("x = 1 + 1    //2") + "{who} and {what}";
+    let (out, outcome) = run(&[("main", &text)]).unwrap();
+    assert_eq!((out, outcome.warnings), (text, 2));
+}
+
+#[test]
+fn an_unfinished_table_is_one_error() {
+    assert_eq!(
+        errors("{x = 1}\n```table\nx = 5\n\nMore text.\nAnd more."),
+        ["Line 2: this table block has no end (```)"]
+    );
+}
+
+#[test]
+fn names_in_other_scripts() {
+    // With a vowel sign and a conjunct, whose marks are not letters.
+    let out =
+        calc(&(table("দৈর্ঘ্য = 4\nক্ষেত্র = দৈর্ঘ্য ^ 2\nVar = 1\nvar = 2") + "মোট {ক্ষেত্র} মিমি {Var}"));
+    assert!(out.contains("^ 2    //16\n"));
+    assert!(out.ends_with("মোট {ক্ষেত্র = 16} মিমি {Var = 1}"));
+}
+
+#[test]
+fn t8_t9_values_through_several_notes() {
+    let a = table("x = [[b]].y * 2");
+    let b =
+        table("y = [[c]].z + own    //999\nown = 1\nbad = 1 / 0\nbad2 = = 3\ntwice = 1\ntwice = 2");
+    let c = table("z = 10 / 4    //111\nback = [[main]].x");
+    let (out, _) = run(&[("main", &a), ("b", &b), ("c", &c)]).unwrap();
+    assert!(out.contains("//7\n"), "{out}");
+}
+
+#[test]
+fn errors_in_other_notes() {
+    let b = table("bad = 1 / 0\ntwice = 1\ntwice = 2\nloop = [[main]].l\nok = 1");
+    let main = table(
+        "a = [[b]].bad\nb = [[b]].twice\nc = [[b]].nope\nd = [[gone]].x\nl = [[b]].loop\ne = [[b]].ok",
+    );
+    assert_eq!(
+        run(&[("main", &main), ("b", &b)]).unwrap_err(),
+        [
+            "Line 4: \"nope\" is not defined in b.md",
+            "Line 5: note \"gone\" not found",
+            "Line 6: circular: l > [[b]].loop > l",
+            "b.md, line 2: division by zero",
+            "b.md, line 4: \"twice\" is already defined on line 3",
+        ]
+    );
+}
+
+#[test]
+fn only_notes_with_calc_content_are_processed() {
+    for (text, needed) in [
+        ("plain {x} {y = 5} [[note]]", false),
+        ("```rust\nlet x = 5;\n```", false),
+        ("````md\n```table\nx = 5\n```\n````", false),
+        ("`{[[note]].x}`", false),
+        ("see {[[note]].x}", true),
+        ("see {[[note]].x = 5}", true),
+        ("```table\n```", true),
+    ] {
+        assert_eq!(is_needed(text), needed, "{text}");
+    }
+}
+
+#[test]
+fn places_move_with_the_text() {
+    let text = "ab 12345 cd";
+    let edits = [
+        Edit {
+            range: 2..2,
+            text: "XX".to_owned(),
+        },
+        Edit {
+            range: 3..8,
+            text: "7".to_owned(),
+        },
+    ];
+    assert_eq!(apply(text, &edits), "abXX 7 cd");
+    let places = [0, 2, 3, 4, 6, 8, 9, 11].map(|at| moved(at, &edits));
+    assert_eq!(places, [0, 2, 5, 6, 6, 6, 7, 9]);
+}

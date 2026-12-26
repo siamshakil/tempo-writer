@@ -6,6 +6,7 @@ mod calc;
 mod cursor;
 mod document;
 mod fonts;
+mod links;
 mod motion;
 mod recovery;
 mod scroll;

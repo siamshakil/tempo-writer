@@ -67,6 +67,8 @@ thk = [[motor-plate]].thickness    //6
 We need {var2 = 50} hours. The plate is {thk = 6} mm.
 ````
 
+![A bracket note on the left calculates with values from a motor note on the right](docs/calc-linked-notes.png)
+
 Notes are also calculated when they open. Ctrl+click on a `[[link]]` opens that note. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
 
 ## More features

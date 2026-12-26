@@ -9,6 +9,11 @@ fn harness() -> Harness<'static, App> {
 
 /// `step` is the time between frames.
 fn harness_with_step(step: f32) -> Harness<'static, App> {
+    harness_with(step, Vec::new())
+}
+
+/// Starts the app with these files on the command line.
+fn harness_with(step: f32, files: Vec<PathBuf>) -> Harness<'static, App> {
     let builder = Harness::builder().with_size([900.0, 700.0]);
     let mut h = builder.with_step_dt(step).build_ui_state(
         |ui, app: &mut App| {
@@ -16,7 +21,7 @@ fn harness_with_step(step: f32) -> Harness<'static, App> {
             app.update(ui.ctx(), now);
             app.show(ui, now, None);
         },
-        App::new(Vec::new(), None, None),
+        App::new(files, None, None),
     );
     h.run_steps(3);
     h
@@ -1143,4 +1148,337 @@ fn an_opened_file_starts_at_the_top() {
     assert!(h.state().docs[0].text.starts_with("xtext"));
     assert_eq!(editor_rect(&mut h).top(), top);
     std::fs::remove_file(&path).unwrap();
+}
+
+/// A vault in a folder of its own, with these notes. Removed at the end of the test.
+struct Vault(PathBuf);
+
+impl Vault {
+    fn new(name: &str, notes: &[(&str, &str)]) -> Self {
+        let vault = Self(temp(name));
+        let _ = std::fs::remove_dir_all(&vault.0);
+        std::fs::create_dir_all(vault.0.join(".obsidian")).unwrap();
+        for (note, text) in notes {
+            let path = vault.0.join(note);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        vault
+    }
+
+    fn open(&self, notes: &[&str]) -> Harness<'static, App> {
+        harness_with(0.25, notes.iter().map(|note| self.0.join(note)).collect())
+    }
+
+    fn read(&self, note: &str) -> String {
+        std::fs::read_to_string(self.0.join(note)).unwrap()
+    }
+}
+
+impl Drop for Vault {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn active_text(h: &Harness<'static, App>) -> String {
+    let app = h.state();
+    app.docs[app.active].text.clone()
+}
+
+fn notice<'a>(h: &'a Harness<'static, App>) -> &'a str {
+    h.state().notice.as_ref().map_or("", |(text, _)| text)
+}
+
+fn error_message<'a>(h: &'a Harness<'static, App>) -> &'a str {
+    match &h.state().dialog {
+        Some(Dialog::Error(message)) => message,
+        other => panic!("no error: {other:?}"),
+    }
+}
+
+#[test]
+fn t4_t16_calc_with_both_shortcuts_is_one_undo_step() {
+    let text = "```table\na = 2\nb = a * 3\n```\n{b} {who} end";
+    let done = "```table\na = 2\nb = a * 3    //6\n```\n{b = 6} {who} end";
+    for (modifiers, key) in [(Modifiers::NONE, Key::F9), (CTRL_SHIFT, Key::C)] {
+        let mut h = harness();
+        type_text(&mut h, text);
+        // Before " end".
+        for _ in 0..4 {
+            press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+        }
+        press(&mut h, modifiers, key);
+        assert_eq!(active_text(&h), done);
+        assert_eq!(notice(&h), "Calc: 2 values updated, 1 warning");
+        press(&mut h, modifiers, key);
+        assert_eq!(notice(&h), "Calc: up to date, 1 warning");
+        press(&mut h, Modifiers::COMMAND, Key::Z);
+        assert_eq!(active_text(&h), text);
+        press(&mut h, Modifiers::COMMAND, Key::Y);
+        assert_eq!(active_text(&h), done);
+        // The cursor stayed at the same place in the text.
+        press(&mut h, modifiers, key);
+        type_text(&mut h, "!");
+        assert!(active_text(&h).ends_with("{who}! end"));
+    }
+}
+
+#[test]
+fn t16_copying_still_works() {
+    let mut h = harness();
+    type_text(&mut h, "copy me");
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    // What arrives from Windows for Ctrl+C, but not for Ctrl+Shift+C.
+    h.event(egui::Event::Copy);
+    h.step();
+    let copied =
+        h.output().platform_output.commands.iter().any(
+            |command| matches!(command, egui::OutputCommand::CopyText(text) if text == "copy me"),
+        );
+    assert!(copied);
+    assert_eq!(active_text(&h), "copy me");
+}
+
+#[test]
+fn calc_errors_change_nothing_and_fit_on_the_screen() {
+    let mut h = harness();
+    let lines = "x = 1 +\n".repeat(60);
+    let text = format!("```table\ngood = 1 + 1\n{lines}```\n{{good}}");
+    type_text(&mut h, &text);
+    click(&mut h, "Menu");
+    click(&mut h, "Calculate");
+    assert_eq!(active_text(&h), text);
+    assert!(error_message(&h).starts_with("Line 3: expected a value after \"+\"\n"));
+    assert!(h.get_by_label("OK").rect().bottom() < 700.0);
+    click(&mut h, "OK");
+    assert!(h.state().dialog.is_none());
+}
+
+const PART: &str = "```table\nthickness = 2 * 3    //111\n```\n";
+const PLATE: &str = "```table\nthk = [[part]].thickness    //1\n```\nThe plate: {thk = 1}\n";
+
+#[test]
+fn t8_t14_notes_are_calculated_when_the_app_starts() {
+    let vault = Vault::new("calc-open", &[("a/plate.md", PLATE), ("b/part.md", PART)]);
+    let mut h = vault.open(&["a/plate.md"]);
+    let done = PLATE.replace("//1\n", "//6\n").replace("= 1}", "= 6}");
+    assert_eq!(active_text(&h), done);
+    h.get_by_label("plate.md*");
+    // Nothing is saved, and the other note is not touched.
+    assert_eq!(vault.read("a/plate.md"), PLATE);
+    assert_eq!(vault.read("b/part.md"), PART);
+    // The cursor is at the start.
+    type_text(&mut h, "x");
+    assert_eq!(active_text(&h), format!("x{done}"));
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), done);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), PLATE);
+    assert!(!h.state().docs[0].is_dirty());
+}
+
+#[test]
+fn t15_notes_that_are_up_to_date_stay_unchanged() {
+    let current = "```table\na = 1\nb = a + 1    //2\n```\n{b = 2} {x}\n";
+    let plain = "Only {text} and [[links]].\n";
+    let vault = Vault::new("calc-same", &[("current.md", current), ("plain.md", plain)]);
+    let mut h = vault.open(&["current.md", "plain.md"]);
+    for (doc, text) in h.state().docs.iter().zip([current, plain]) {
+        assert_eq!(
+            (doc.text.as_str(), doc.is_dirty(), doc.revision()),
+            (text, false, 0)
+        );
+    }
+    assert_eq!(notice(&h), "");
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert_eq!(notice(&h), "Calc: up to date");
+}
+
+#[test]
+fn t10_unsaved_text_of_open_notes_is_used() {
+    let vault = Vault::new("calc-tabs", &[("plate.md", PLATE), ("part.md", PART)]);
+    let mut h = vault.open(&["part.md", "plate.md"]);
+    let part = h.state().docs[0].text.replace("2 * 3", "7 * 1");
+    h.state_mut().docs[0].text.clone_from(&part);
+    h.state_mut().docs[0].text_changed();
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert!(active_text(&h).ends_with("{thk = 7}\n"));
+    assert_eq!(h.state().docs[0].text, part);
+    assert_eq!(vault.read("part.md"), PART);
+}
+
+#[test]
+fn errors_on_opening_are_only_a_notice() {
+    let bad = "```table\nx = [[twice]].y\nz = 1 / 0\n```\n";
+    let notes = [("bad.md", bad), ("a/twice.md", ""), ("b/twice.md", "")];
+    let vault = Vault::new("calc-errors", &notes);
+    let mut h = vault.open(&["bad.md"]);
+    assert_eq!(notice(&h), "Calc: 2 errors. Press F9 for details.");
+    assert!(h.state().dialog.is_none() && !h.state().docs[0].is_dirty());
+    press(&mut h, Modifiers::NONE, Key::F9);
+    let message = error_message(&h);
+    assert!(
+        message.contains("a\\twice.md, b\\twice.md\nLine 3: division"),
+        "{message}"
+    );
+
+    let mut h = harness();
+    type_text(&mut h, "{[[part]].thickness}");
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert_eq!(error_message(&h), "Line 1: Save this note first");
+}
+
+#[test]
+fn t19_windows_line_endings_are_kept() {
+    let text = PLATE
+        .replace("[[part]].thickness", "2 * 2")
+        .replace('\n', "\r\n");
+    let vault = Vault::new("calc-crlf", &[("plate.md", &text)]);
+    let mut h = vault.open(&["plate.md"]);
+    press(&mut h, Modifiers::COMMAND, Key::S);
+    let expected = text.replace("//1", "//4").replace("= 1}", "= 4}");
+    assert_eq!(vault.read("plate.md"), expected);
+}
+
+/// Where a part of the active document's text is on screen.
+fn place_of(h: &Harness<'static, App>, part: &str) -> egui::Pos2 {
+    let app = h.state();
+    let text = &app.docs[app.active].text;
+    let font = fonts::editor(&h.ctx, "", 18.0);
+    let galley = h
+        .ctx
+        .fonts_mut(|f| f.layout(text.clone(), font, egui::Color32::BLACK, f32::INFINITY));
+    let start = text.find(part).unwrap();
+    let [left, right] =
+        [start, start + part.len()].map(|at| galley.pos_from_cursor(cursor_at(text, at)).center());
+    text_box(h, app.active).min + left.lerp(right, 0.5).to_vec2()
+}
+
+fn ctrl_click(h: &mut Harness<'static, App>, pos: egui::Pos2) {
+    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::COMMAND,
+        });
+        h.step();
+    }
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(3);
+}
+
+#[test]
+fn t17_t18_ctrl_click_opens_the_right_note() {
+    let main = "দৈর্ঘ্য ক্ষেত্র [[one]] মোট [[two|label]] {x}\n[[gone]]\n[[#here]] [[twice]]\n";
+    let notes = [
+        ("main.md", main),
+        ("one.md", "1"),
+        ("sub/two.md", PART),
+        ("a/twice.md", ""),
+        ("b/twice.md", ""),
+    ];
+    let vault = Vault::new("links", &notes);
+    let mut h = harness();
+    // Bangla comes from a Windows font in the app, but is drawn as boxes here.
+    h.ctx
+        .set_missing_glyph_policy(egui::epaint::text::MissingGlyphPolicy::Tofu);
+    h.state_mut().open_path(&vault.0.join("main.md"));
+    h.run_steps(3);
+    let two = place_of(&h, "[[two|label]]");
+
+    // A normal click only places the cursor.
+    click_at(&mut h, two);
+    assert_eq!(h.state().docs.len(), 1);
+
+    // The hand is only there with Ctrl, and only over a link.
+    let icon = |h: &Harness<'static, App>| h.output().platform_output.cursor_icon;
+    assert_eq!(icon(&h), egui::CursorIcon::Text);
+    h.event(egui::Event::ModifiersChanged(Modifiers::COMMAND));
+    h.run_steps(2);
+    assert_eq!(icon(&h), egui::CursorIcon::PointingHand);
+    let beside = place_of(&h, "[[gone]]") + egui::vec2(200.0, 0.0);
+    h.event(egui::Event::PointerMoved(beside));
+    h.run_steps(2);
+    assert_eq!(icon(&h), egui::CursorIcon::Text);
+
+    // Twice leads to the same tab, and notes are calculated when they open.
+    for _ in 0..2 {
+        ctrl_click(&mut h, two);
+        assert_eq!((h.state().docs.len(), h.state().active), (2, 1));
+        assert!(active_text(&h).contains("//6"));
+        h.state_mut().select(0);
+        h.run_steps(3);
+    }
+    let one = place_of(&h, "[[one]]");
+    ctrl_click(&mut h, one);
+    assert_eq!(h.state().docs[2].name(), "one.md");
+    h.state_mut().select(0);
+    h.run_steps(3);
+
+    // Nothing is created for a missing note.
+    ctrl_click(&mut h, beside);
+    assert_eq!(notice(&h), "");
+    let gone = place_of(&h, "[[gone]]");
+    ctrl_click(&mut h, gone);
+    assert_eq!(notice(&h), "Note \"gone\" not found");
+    assert!(!vault.0.join("gone.md").exists());
+    let here = place_of(&h, "[[#here]]");
+    ctrl_click(&mut h, here);
+    let twice = place_of(&h, "[[twice]]");
+    ctrl_click(&mut h, twice);
+    assert!(error_message(&h).starts_with("Several notes are called \"twice\""));
+    assert_eq!(h.state().docs.len(), 3);
+    assert_eq!(h.state().docs[0].text, main);
+}
+
+#[test]
+fn links_are_coloured_with_and_without_a_search() {
+    let p = Theme::Sky.palette();
+    let font = FontId::proportional(18.0);
+    let text = "বাংলা [[note]] note";
+    let parts = |search: Option<&Search>| {
+        let job = view::highlight(text, search, &font, &p);
+        assert_eq!(job.text, text);
+        let parts = job.sections.iter().map(|s| {
+            let range = s.byte_range.start.0..s.byte_range.end.0;
+            (
+                &text[range],
+                s.format.color == p.accent,
+                s.format.background != egui::Color32::TRANSPARENT,
+            )
+        });
+        parts.collect::<Vec<_>>()
+    };
+    assert_eq!(
+        parts(None),
+        [
+            ("বাংলা ", false, false),
+            ("[[note]]", true, false),
+            (" note", false, false)
+        ]
+    );
+    let mut search = Search::default();
+    search.query = "note".to_owned();
+    search.refresh(text);
+    assert_eq!(
+        parts(Some(&search)),
+        [
+            ("বাংলা ", false, false),
+            ("[[", true, false),
+            ("note", true, true),
+            ("]]", true, false),
+            (" ", false, false),
+            ("note", false, true),
+        ]
+    );
+    // An empty text still has a line for the cursor.
+    assert_eq!(
+        view::highlight("", Some(&search), &font, &p).sections.len(),
+        1
+    );
 }

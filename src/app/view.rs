@@ -8,19 +8,20 @@ use eframe::egui::{
     RichText, Role, ScrollArea, Sense, Slider, Stroke, StrokeKind, TextBuffer, TextEdit, Ui,
     WidgetInfo,
     emath::Rangef,
-    epaint::text::PlacedRow,
+    epaint::text::{Glyph, PlacedRow},
     style::StyleModifier,
-    text::{CCursor, CCursorRange, LayoutJob, TextFormat},
+    text::{CCursor, CCursorRange, Galley, LayoutJob, TextFormat},
     vec2,
 };
 
 use super::{
     Answer, App, Command, Dialog, Direction, FONT_SIZES, MAX_GOAL, Rename, SHORTCUTS, Split,
-    TEXT_WIDTHS, clock, cursor_at, editor_id, prepare_editor, tab_label,
+    TEXT_WIDTHS, byte_offset, clock, cursor_at, editor_id, prepare_editor, tab_label,
 };
 use crate::{
     cursor,
     fonts::{self, SystemFonts},
+    links,
     motion::Motion,
     search::{self, Search},
     theme::{Palette, Theme, paint_gradient},
@@ -108,6 +109,9 @@ impl App {
         }
         for command in commands {
             self.run(command, ui.ctx(), now, frame);
+        }
+        if let Some((id, link)) = self.clicked_link.take() {
+            self.follow(id, &link, now);
         }
         if !self.uncalculated.is_empty() {
             ui.ctx().request_repaint(); // They are calculated before the next one.
@@ -487,13 +491,11 @@ impl App {
                         // is given.
                         let mut layouter = |ui: &Ui, buffer: &dyn TextBuffer, wrap_width: f32| {
                             let text = buffer.as_str();
-                            let mut job = if search_open {
+                            if search_open {
                                 search.refresh(text);
-                                highlight(text, search, &layout_font, p)
-                            } else {
-                                let (text, font) = (text.to_owned(), layout_font.clone());
-                                LayoutJob::simple(text, font, p.text, 0.0)
-                            };
+                            }
+                            let search = search_open.then_some(&*search);
+                            let mut job = highlight(text, search, &layout_font, p);
                             job.wrap.max_width = if wrap { wrap_width } else { f32::INFINITY };
                             ui.fonts_mut(|f| f.layout_job(job))
                         };
@@ -521,6 +523,21 @@ impl App {
                             }
                         }
                         let to_screen = output.galley_pos.to_vec2();
+                        // With Ctrl, a click on a link opens the note.
+                        if ui.input(|i| i.modifiers.command)
+                            && (output.response.hovered() || output.response.clicked())
+                            && let Some(mouse) = output
+                                .response
+                                .interact_pointer_pos()
+                                .or_else(|| output.response.hover_pos())
+                            && let Some(link) =
+                                link_at(&doc.text, &output.galley, (mouse - to_screen).to_vec2())
+                        {
+                            ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+                            if output.response.clicked() {
+                                self.clicked_link = Some((doc.id, doc.text[link].to_owned()));
+                            }
+                        }
                         if active
                             && std::mem::take(&mut self.scroll_to_match)
                             && search_open
@@ -1617,40 +1634,83 @@ fn theme_preview(ui: &mut Ui, p: &Palette, theme: Theme, selected: bool) -> egui
     response
 }
 
-fn highlight(text: &str, search: &Search, font: &FontId, p: &Palette) -> LayoutJob {
+/// Colours links, and marks what is searched for.
+pub(super) fn highlight(
+    text: &str,
+    search: Option<&Search>,
+    font: &FontId,
+    p: &Palette,
+) -> LayoutJob {
     /// Keeps typing fast when nearly everything matches.
     const MAX_HIGHLIGHTS: usize = 5000;
-    let format = TextFormat::simple(font.clone(), p.text);
-    let mut job = LayoutJob::default();
-    let mut done = 0;
-    let skip = search.current().saturating_sub(MAX_HIGHLIGHTS / 2);
-    for (i, found) in search
-        .matches()
+    let mut links = links::find(text).peekable();
+    let matches = search.map_or(&[][..], Search::matches);
+    let current = search.map_or(0, Search::current);
+    let mut found = matches
         .iter()
         .enumerate()
-        .skip(skip)
+        .skip(current.saturating_sub(MAX_HIGHLIGHTS / 2))
         .take(MAX_HIGHLIGHTS)
-    {
-        if found.start > done {
-            job.append(&text[done..found.start], 0.0, format.clone());
-        }
-        let background = if i == search.current() {
-            p.found_current
-        } else {
-            p.found
-        };
-        job.append(
-            &text[found.clone()],
-            0.0,
-            TextFormat {
-                background,
-                ..format.clone()
-            },
-        );
-        done = found.end;
+        .peekable();
+    if text.is_empty() || (links.peek().is_none() && found.peek().is_none()) {
+        return LayoutJob::simple(text.to_owned(), font.clone(), p.text, 0.0);
     }
-    if done < text.len() || text.is_empty() {
-        job.append(&text[done..], 0.0, format);
+    let mut job = LayoutJob::default();
+    let mut done = 0;
+    // Each step goes to the next place where a link or a match starts or ends.
+    while done < text.len() {
+        while links.next_if(|link| link.end <= done).is_some() {}
+        while found.next_if(|(_, found)| found.end <= done).is_some() {}
+        let mut format = TextFormat::simple(font.clone(), p.text);
+        let mut end = text.len();
+        if let Some(link) = links.peek() {
+            if link.start <= done {
+                format.color = p.accent;
+                end = end.min(link.end);
+            } else {
+                end = end.min(link.start);
+            }
+        }
+        if let Some((i, found)) = found.peek() {
+            if found.start <= done {
+                format.background = if *i == current {
+                    p.found_current
+                } else {
+                    p.found
+                };
+                end = end.min(found.end);
+            } else {
+                end = end.min(found.start);
+            }
+        }
+        job.append(&text[done..end], 0.0, format);
+        done = end;
     }
     job
+}
+
+/// The link under the mouse. `mouse` is relative to the text.
+fn link_at(text: &str, galley: &Galley, mouse: egui::Vec2) -> Option<std::ops::Range<usize>> {
+    let mut characters = 0;
+    for row in &galley.rows {
+        if (row.min_y()..row.max_y()).contains(&mouse.y) {
+            // The character itself, not the nearest place for the cursor, which could belong
+            // to a link that is far away in the same line.
+            let x = mouse.x - row.pos.x;
+            // Positions are rounded, so there are gaps of less than a point between letters.
+            let distance = |glyph: &Glyph| {
+                let left = glyph.pos.x;
+                (left - x).max(x - left - glyph.advance_width).max(0.0)
+            };
+            let glyphs = row.glyphs.iter().map(distance).enumerate();
+            let nearest = glyphs.min_by(|a, b| a.1.total_cmp(&b.1));
+            let (column, _) = nearest.filter(|(_, distance)| *distance < 1.0)?;
+            let at = byte_offset(text, CCursor::new(characters + column));
+            return links::find(text)
+                .take_while(|link| link.start <= at)
+                .find(|link| link.contains(&at));
+        }
+        characters += row.char_count_including_newline().0;
+    }
+    None
 }

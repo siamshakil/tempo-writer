@@ -227,6 +227,8 @@ pub struct App {
     finder: Finder,
     /// Documents that were opened and not calculated yet.
     uncalculated: Vec<u64>,
+    /// A link to follow, and the document it is in.
+    clicked_link: Option<(u64, String)>,
     /// Words to write, or 0 for no goal.
     goal: usize,
 
@@ -305,6 +307,7 @@ impl App {
             logged: Vec::new(),
             finder: Finder::default(),
             uncalculated: Vec::new(),
+            clicked_link: None,
             goal: stored(key::GOAL)
                 .and_then(|s| s.parse().ok())
                 .map_or(0, |goal: usize| goal.min(MAX_GOAL)),
@@ -888,6 +891,23 @@ impl App {
         }
     }
 
+    /// Opens the note a link leads to, or goes to its tab.
+    fn follow(&mut self, id: u64, link: &str, now: Instant) {
+        // Without a name, it is a heading in the same note.
+        let doc = self.docs.iter().find(|d| d.id == id);
+        let Some(doc) = doc.filter(|_| !links::target(link).is_empty()) else {
+            return;
+        };
+        self.finder.begin();
+        match self.finder.find(doc.path.as_deref(), link) {
+            Ok(path) => self.open_path(&path),
+            Err(e @ LinkError::Several(..)) => {
+                self.dialog = Some(Dialog::Error(capitalized(&e.to_string())));
+            }
+            Err(e) => self.notice = Some((capitalized(&e.to_string()).into(), now)),
+        }
+    }
+
     /// Marks a finished pomodoro in the document it was started in.
     fn add_tomato(&mut self, ctx: &egui::Context) {
         let doc = self.docs.iter().position(|d| d.id == self.pomodoro_doc);
@@ -1148,6 +1168,13 @@ fn tab_with(docs: &[Document], path: &Path) -> Option<usize> {
 /// "1 error" or "2 errors".
 fn counted(count: usize, name: &str) -> String {
     format!("{count} {name}{}", if count == 1 { "" } else { "s" })
+}
+
+/// For the start of a sentence.
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    let first = chars.next().map(|c| c.to_ascii_uppercase());
+    first.into_iter().chain(chars).collect()
 }
 
 /// Changes a document from outside the editor, as an undo step of its own.

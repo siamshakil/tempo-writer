@@ -1200,7 +1200,7 @@ fn error_message<'a>(h: &'a Harness<'static, App>) -> &'a str {
 #[test]
 fn t4_t16_calc_with_both_shortcuts_is_one_undo_step() {
     let text = "```table\na = 2\nb = a * 3\n```\n{b} {who} end";
-    let done = "```table\na = 2\nb = a * 3    //6\n```\n{b = 6} {who} end";
+    let done = "```table\na = 2\nb = a * 3\n==> 6\n```\n{b = 6} {who} end";
     for (modifiers, key) in [(Modifiers::NONE, Key::F9), (CTRL_SHIFT, Key::C)] {
         let mut h = harness();
         type_text(&mut h, text);
@@ -1255,14 +1255,14 @@ fn calc_errors_change_nothing_and_fit_on_the_screen() {
     assert!(h.state().dialog.is_none());
 }
 
-const PART: &str = "```table\nthickness = 2 * 3    //111\n```\n";
-const PLATE: &str = "```table\nthk = [[part]].thickness    //1\n```\nThe plate: {thk = 1}\n";
+const PART: &str = "```table\nthickness = 2 * 3\n==> 111\n```\n";
+const PLATE: &str = "```table\nthk = [[part]].thickness\n==> 1\n```\nThe plate: {thk = 1}\n";
 
 #[test]
 fn t8_t14_notes_are_calculated_when_the_app_starts() {
     let vault = Vault::new("calc-open", &[("a/plate.md", PLATE), ("b/part.md", PART)]);
     let mut h = vault.open(&["a/plate.md"]);
-    let done = PLATE.replace("//1\n", "//6\n").replace("= 1}", "= 6}");
+    let done = PLATE.replace("==> 1\n", "==> 6\n").replace("= 1}", "= 6}");
     assert_eq!(active_text(&h), done);
     h.get_by_label("plate.md*");
     // Nothing is saved, and the other note is not touched.
@@ -1280,7 +1280,7 @@ fn t8_t14_notes_are_calculated_when_the_app_starts() {
 
 #[test]
 fn t15_notes_that_are_up_to_date_stay_unchanged() {
-    let current = "```table\na = 1\nb = a + 1    //2\n```\n{b = 2} {x}\n";
+    let current = "```table\na = 1\nb = a + 1\n==> 2\n```\n{b = 2} {x}\n";
     let plain = "Only {text} and [[links]].\n";
     let vault = Vault::new("calc-same", &[("current.md", current), ("plain.md", plain)]);
     let mut h = vault.open(&["current.md", "plain.md"]);
@@ -1337,7 +1337,7 @@ fn t19_windows_line_endings_are_kept() {
     let vault = Vault::new("calc-crlf", &[("plate.md", &text)]);
     let mut h = vault.open(&["plate.md"]);
     press(&mut h, Modifiers::COMMAND, Key::S);
-    let expected = text.replace("//1", "//4").replace("= 1}", "= 4}");
+    let expected = text.replace("==> 1", "==> 4").replace("= 1}", "= 4}");
     assert_eq!(vault.read("plate.md"), expected);
 }
 
@@ -1410,7 +1410,7 @@ fn t17_t18_ctrl_click_opens_the_right_note() {
     for _ in 0..2 {
         ctrl_click(&mut h, two);
         assert_eq!((h.state().docs.len(), h.state().active), (2, 1));
-        assert!(active_text(&h).contains("//6"));
+        assert!(active_text(&h).contains("==> 6"));
         h.state_mut().select(0);
         h.run_steps(3);
     }

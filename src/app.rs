@@ -801,14 +801,15 @@ impl App {
 
     /// Calculates a document and writes the results into it. Returns the number of new values
     /// and of warnings, or all errors, in which case nothing is written.
+    /// The first number is `None` if nothing changed.
     fn calculate(
         &mut self,
         ctx: &egui::Context,
         index: usize,
-    ) -> Result<(usize, usize), Vec<String>> {
+    ) -> Result<(Option<usize>, usize), Vec<String>> {
         let doc = &self.docs[index];
         if !calc::is_needed(&doc.text) {
-            return Ok((0, 0));
+            return Ok((None, 0));
         }
         // The same note always gets the same key, however it is linked to.
         let key_of = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -846,7 +847,8 @@ impl App {
                 cursor
             });
         }
-        Ok((edits.len(), outcome.warnings))
+        let changed = (!edits.is_empty()).then_some(outcome.values);
+        Ok((changed, outcome.warnings))
     }
 
     fn calculate_active(&mut self, ctx: &egui::Context, now: Instant) {
@@ -854,8 +856,9 @@ impl App {
         match self.calculate(ctx, self.active) {
             Ok((values, warnings)) => {
                 let mut notice = match values {
-                    0 => "Calc: up to date".to_owned(),
-                    _ => format!("Calc: {} updated", counted(values, "value")),
+                    None => "Calc: up to date".to_owned(),
+                    Some(0) => "Calc: old results removed".to_owned(),
+                    Some(values) => format!("Calc: {} updated", counted(values, "value")),
                 };
                 if warnings > 0 {
                     notice += &format!(", {}", counted(warnings, "warning"));

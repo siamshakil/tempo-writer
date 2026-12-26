@@ -14,6 +14,8 @@ use regex::Regex;
 
 /// How deep brackets and signs can be nested, so that no text can exhaust the stack.
 const MAX_DEPTH: usize = 100;
+/// Starts the line with a result, below its formula.
+const ARROW: &str = "==>";
 const USE_HASH: &str = "Use # for comments";
 const NO_END: &str = "this table block has no end (```)";
 
@@ -46,6 +48,8 @@ pub struct Edit {
 pub struct Outcome {
     /// From start to end. Empty if everything is up to date.
     pub edits: Vec<Edit>,
+    /// How many values are new. There can be more edits, as some only remove old results.
+    pub values: usize,
     /// The number of `{names}` that are not defined, and may be ordinary text.
     pub warnings: usize,
 }
@@ -91,16 +95,18 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
     for (line, message) in found {
         calc.problem(0, line, message);
     }
+    let mut removals = calc.notes[0].stray.clone();
     for i in 0..calc.notes[0].variables.len() {
         let value = calc.evaluate((0, i));
         let variable = &calc.notes[0].variables[i];
-        match (&variable.slot, value) {
-            (Some(Slot::OldNumber(range)), _) => edit(range.clone(), String::new()),
-            (Some(Slot::New { at, before_comment }), Some(value)) => {
-                let space = if *before_comment { "  " } else { "" };
-                edit(*at..*at, format!("    //{}{space}", format_number(value)));
+        removals.extend(variable.old_result.clone());
+        match (&variable.slot, value.map(format_number)) {
+            (Some(Slot::New(at)), Some(value)) => edit(*at..*at, format!("\n{ARROW} {value}")),
+            (Some(Slot::Result(range)), Some(value)) => {
+                let empty = text[range.clone()].trim().is_empty();
+                let space = if empty { " " } else { "" };
+                edit(range.clone(), format!("{space}{value}"));
             }
-            (Some(Slot::Result(range)), Some(value)) => edit(range.clone(), format_number(value)),
             _ => {}
         }
     }
@@ -141,6 +147,12 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
     }
     if calc.problems.is_empty() {
         outcome.warnings = warnings;
+        outcome.values = outcome.edits.len();
+        let removals = removals.into_iter().map(|range| Edit {
+            range,
+            text: String::new(),
+        });
+        outcome.edits.extend(removals);
         outcome.edits.sort_by_key(|e| e.range.start);
         Ok(outcome)
     } else {
@@ -491,6 +503,8 @@ struct Note {
     names: HashMap<String, usize>,
     /// Lines that don't even have a name.
     bad_lines: Vec<(usize, String)>,
+    /// Results without a formula right above them. These lines are removed.
+    stray: Vec<Range<usize>>,
     /// The line of a table block without an end.
     unclosed: Option<usize>,
 }
@@ -501,18 +515,17 @@ struct Variable {
     formula: Result<Formula, String>,
     /// Other lines that define the same name.
     again: Vec<usize>,
+    /// Nowhere for a plain number, or after an error.
     slot: Option<Slot>,
+    /// Where version 0.9.1 wrote the result: `//50` after the formula.
+    old_result: Option<Range<usize>>,
 }
 
 /// Where the result goes.
 enum Slot {
-    New {
-        at: usize,
-        before_comment: bool,
-    },
+    /// On a new line after this place.
+    New(usize),
     Result(Range<usize>),
-    /// A plain number needs no result, so this is removed.
-    OldNumber(Range<usize>),
 }
 
 impl Note {
@@ -522,6 +535,7 @@ impl Note {
             variables: Vec::new(),
             names: HashMap::new(),
             bad_lines: Vec::new(),
+            stray: Vec::new(),
             unclosed: None,
         };
         for region in regions(text) {
@@ -539,12 +553,32 @@ impl Note {
                 break;
             }
             let mut start = body.start;
+            // Whether the line above is a formula that can have a result.
+            let mut above = false;
             for content in text[body].split_inclusive('\n') {
                 line += 1;
-                match read_line(content, start) {
-                    Ok(None) => {}
-                    Ok(Some((name, formula, slot))) => note.add(name, line, formula, slot),
-                    Err(message) => note.bad_lines.push((line, message)),
+                let formula_above = std::mem::take(&mut above);
+                if let Some(result) = read_result(content) {
+                    match result {
+                        Err(message) => note.bad_lines.push((line, message)),
+                        Ok(range) if formula_above => {
+                            let range = range.start + start..range.end + start;
+                            if let Some(variable) = note.variables.last_mut() {
+                                variable.slot = Some(Slot::Result(range));
+                            }
+                        }
+                        Ok(_) => note.stray.push(start..start + content.len()),
+                    }
+                } else {
+                    match read_line(content, start) {
+                        Ok(None) => {}
+                        Ok(Some(mut variable)) => {
+                            variable.line = line;
+                            above = variable.slot.is_some();
+                            note.add(variable);
+                        }
+                        Err(message) => note.bad_lines.push((line, message)),
+                    }
                 }
                 start += content.len();
             }
@@ -552,25 +586,14 @@ impl Note {
         note
     }
 
-    fn add(
-        &mut self,
-        name: String,
-        line: usize,
-        formula: Result<Formula, String>,
-        slot: Option<Slot>,
-    ) {
-        if let Some(first) = self.names.get(&name) {
-            self.variables[*first].again.push(line);
+    fn add(&mut self, variable: Variable) {
+        if let Some(first) = self.names.get(&variable.name) {
+            self.variables[*first].again.push(variable.line);
         } else {
-            self.names.insert(name.clone(), self.variables.len());
+            let name = variable.name.clone();
+            self.names.insert(name, self.variables.len());
         }
-        self.variables.push(Variable {
-            name,
-            line,
-            formula,
-            again: Vec::new(),
-            slot,
-        });
+        self.variables.push(variable);
     }
 
     fn file_name(&self) -> String {
@@ -579,10 +602,8 @@ impl Note {
     }
 }
 
-type Line = (String, Result<Formula, String>, Option<Slot>);
-
-/// Reads `name = expression    //result  # comment`. `offset` is where the line is in the text.
-fn read_line(line: &str, offset: usize) -> Result<Option<Line>, String> {
+/// Reads `name = expression  # comment`. `offset` is where the line is in the text.
+fn read_line(line: &str, offset: usize) -> Result<Option<Variable>, String> {
     let line = line.trim_end();
     if line.is_empty() || line.trim_start().starts_with('#') {
         return Ok(None);
@@ -602,41 +623,46 @@ fn read_line(line: &str, offset: usize) -> Result<Option<Line>, String> {
     let end = content.trim_end().len();
     let expression = expression.trim();
     let is_number = RESULT.is_match(expression);
-    // What is between "//" and the comment.
-    let result = slashes.map(|at| {
-        let result = &line[at + 2..comment];
-        let trimmed = result.trim();
-        if trimmed.is_empty() {
-            at + 2..at + 2
-        } else {
-            let start = at + 2 + result.len() - result.trim_start().len();
-            start..start + trimmed.len()
-        }
-    });
     let mut formula = Formula::parse(expression);
-    let slot = match result {
-        Some(result) if RESULT.is_match(&line[result.clone()]) => Some(if is_number {
-            Slot::OldNumber(offset + end..offset + result.end)
-        } else {
-            Slot::Result(offset + result.start..offset + result.end)
-        }),
-        _ if is_number => None,
-        Some(result) if result.is_empty() => {
-            Some(Slot::Result(offset + result.start..offset + result.end))
-        }
-        Some(_) => {
+    let mut old_result = None;
+    if let Some(at) = slashes {
+        // What is between "//" and the comment.
+        let result = line[at + 2..comment].trim_end();
+        if result.is_empty() || RESULT.is_match(result.trim_start()) {
+            old_result = Some(offset + end..offset + at + 2 + result.len());
+        } else if !is_number {
             formula = formula.and(Err(USE_HASH.to_owned()));
-            None
         }
-        None => Some(Slot::New {
-            at: offset + end,
-            before_comment: line[end..].starts_with('#'),
-        }),
-    };
+    }
     if name == "pi" {
         formula = Err("\"pi\" already has a value".to_owned());
     }
-    Ok(Some((name.to_owned(), formula, slot)))
+    Ok(Some(Variable {
+        name: name.to_owned(),
+        line: 0,
+        formula,
+        again: Vec::new(),
+        slot: (!is_number).then_some(Slot::New(offset + line.len())),
+        old_result,
+    }))
+}
+
+/// Where the number is in `==> 50  # comment`, if this is such a line.
+fn read_result(line: &str) -> Option<Result<Range<usize>, String>> {
+    let content = line.trim_end();
+    let start = content.len() - content.trim_start().strip_prefix(ARROW)?.len();
+    let end = content[start..]
+        .find('#')
+        .map_or(content.len(), |i| start + i);
+    let result = content[start..end].trim();
+    Some(if result.is_empty() {
+        Ok(start..end)
+    } else if RESULT.is_match(result) {
+        let start = end - content[start..end].trim_start().len();
+        Ok(start..start + result.len())
+    } else {
+        Err(USE_HASH.to_owned())
+    })
 }
 
 /// Where the first `//` is, and where the comment starts. Links can have a `#` themselves.
@@ -687,6 +713,11 @@ enum Function {
     Cos,
     Tan,
     Rad,
+    Sum,
+    Diff,
+    Multi,
+    Div,
+    Avg,
 }
 
 impl Function {
@@ -703,6 +734,11 @@ impl Function {
             "cos" => Self::Cos,
             "tan" => Self::Tan,
             "rad" => Self::Rad,
+            "sum" => Self::Sum,
+            "diff" => Self::Diff,
+            "multi" => Self::Multi,
+            "div" => Self::Div,
+            "avg" => Self::Avg,
             _ => return None,
         })
     }
@@ -731,6 +767,20 @@ impl Function {
             Self::Tan if exact(x.cos()) == 0.0 => f64::INFINITY,
             Self::Tan => exact(x.tan()),
             Self::Rad => x.to_radians(),
+            Self::Sum => values.iter().sum(),
+            Self::Diff => x - values[1],
+            Self::Multi => values.iter().product(),
+            Self::Div => x / values[1],
+            Self::Avg => values.iter().sum::<f64>() / values.len() as f64,
+        }
+    }
+
+    /// How many values it takes, or `None` for any number from one.
+    fn takes(self) -> Option<usize> {
+        match self {
+            Self::Min | Self::Max | Self::Sum | Self::Multi | Self::Avg => None,
+            Self::Diff | Self::Div => Some(2),
+            _ => Some(1),
         }
     }
 }
@@ -781,6 +831,9 @@ impl Formula {
                 }
                 Step::Call(function, count) => {
                     let first = stack.len().checked_sub(*count).ok_or_else(broken)?;
+                    if *function == Function::Div && stack[first + 1] == 0.0 {
+                        return Err("division by zero".to_owned());
+                    }
                     let result = function.call(&stack[first..]);
                     stack.truncate(first);
                     result
@@ -939,8 +992,12 @@ impl<'a> Parser<'a> {
                 count += 1;
             }
             self.expect(")")?;
-            if count > 1 && !matches!(function, Function::Min | Function::Max) {
-                return Err(format!("\"{name}\" takes one value"));
+            if function.takes().is_some_and(|takes| takes != count) {
+                let takes = match function.takes() {
+                    Some(1) => "one value",
+                    _ => "two values",
+                };
+                return Err(format!("\"{name}\" takes {takes}"));
             }
             self.add(Step::Call(function, count));
         } else if name == "pi" {
@@ -1060,11 +1117,15 @@ impl Calc<'_, '_> {
         if let Some(line) = self.notes[note].unclosed {
             // It is probably in there.
             self.problem(note, line, NO_END.to_owned());
-        } else if note == from {
-            self.problem(from, line, format!("\"{name}\" is not defined"));
         } else {
-            let file = self.notes[note].file_name();
-            self.problem(from, line, format!("\"{name}\" is not defined in {file}"));
+            let mut message = format!("\"{name}\" is not defined");
+            if source.link.is_some() {
+                message += &format!(" in {}", self.notes[note].file_name());
+                if note == from {
+                    message += " (this note)";
+                }
+            }
+            self.problem(from, line, message);
         }
         None
     }

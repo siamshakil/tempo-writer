@@ -414,7 +414,7 @@ mod tests {
     #[test]
     fn tables_are_not_words_and_values_are_one() {
         let text =
-            "one {x = 2.5} two\n```table\nx = 5 / 2    //2.5\n```\n({[[my note]].y = 3}) {z}";
+            "one {x = 2.5} two\n```table\nx = 5 / 2\n==> 2.5\n```\n({[[my note]].y = 3}) {z}";
         let count = |part: &str| {
             let start = text.find(part).unwrap();
             count_part(text, start..start + part.len())

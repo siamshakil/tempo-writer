@@ -1351,6 +1351,9 @@ impl App {
         if menu_item(ui, p, icon::CALC, "Calculate", "F9 or Ctrl+Shift+C").clicked() {
             commands.push(Command::Calc);
         }
+        if menu_item(ui, p, icon::CLEAR, "Clear results", "").clicked() {
+            commands.push(Command::ClearResults);
+        }
         if menu_item(ui, p, icon::FOLDER, "File tree", "Ctrl+E").clicked() {
             commands.push(Command::ToggleTree);
         }

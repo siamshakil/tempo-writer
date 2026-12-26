@@ -32,6 +32,7 @@ pub mod icon {
     pub const SIDE_BY_SIDE: char = '\u{e90d}';
     pub const STACKED: char = '\u{e90e}';
     pub const RENAME: char = '\u{e8ac}';
+    pub const CLEAR: char = '\u{e75c}';
     pub const CALC: char = '\u{e8ef}';
     pub const COPY: char = '\u{e8c8}';
 }
@@ -221,7 +222,7 @@ pub fn tomato_button(ui: &mut Ui, p: &Palette) -> Response {
 
 /// A line in a menu, with its shortcut on the right.
 pub fn menu_item(ui: &mut Ui, p: &Palette, icon: char, text: &str, shortcut: &str) -> Response {
-    let size = vec2(ui.available_width(), 31.0);
+    let size = vec2(ui.available_width(), 29.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
     paint_back(ui, p, &response, Color32::TRANSPARENT);

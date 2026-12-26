@@ -59,6 +59,8 @@ pub struct Outcome {
     pub values: usize,
     /// The number of `{names}` that are not defined, and may be ordinary text.
     pub warnings: usize,
+    /// Names that formulas and values use, but that are not defined. They count as 0.
+    pub undefined: Vec<String>,
 }
 
 /// Finds another note. Gets the note that has the link, and the text between `[[` and `]]`.
@@ -140,8 +142,11 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
             let value = if is_pi {
                 Some(PI)
             } else {
-                calc.look_up(0, source, line)
-                    .and_then(|id| calc.evaluate(id))
+                match calc.look_up(0, source, line) {
+                    Found::Variable(id) => calc.evaluate(id),
+                    Found::Nothing => Some(0.0),
+                    Found::Problem => None,
+                }
             };
             let Some(value) = value.map(format_number) else {
                 continue;
@@ -157,7 +162,12 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
             }
         }
     }
-    if calc.problems.is_empty() {
+    if calc.problems.iter().all(|p| p.undefined.is_some()) {
+        for name in calc.problems.into_iter().filter_map(|p| p.undefined) {
+            if !outcome.undefined.contains(&name) {
+                outcome.undefined.push(name);
+            }
+        }
         outcome.warnings = warnings;
         outcome.values = outcome.edits.len();
         let removals = removals.into_iter().map(|range| Edit {
@@ -170,6 +180,53 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
     } else {
         Err(calc.messages())
     }
+}
+
+/// What to remove so that only the formulas and names are left, without results.
+pub fn clear(text: &str) -> Vec<Edit> {
+    let mut ranges = Vec::new();
+    if !is_needed(text) {
+        return Vec::new();
+    }
+    // The results of a line or a `{set ...}`, which starts at `offset`.
+    let mut clear_line = |line: &str, offset: usize| {
+        if let Some(result) = read_result(line) {
+            ranges.extend(result.map(|r| r.start + offset..r.end + offset));
+        } else if let Ok(Some(variable)) = read_line(line, offset) {
+            ranges.extend(variable.old_results);
+            if let Some(Slot::Result(number)) = variable.slot {
+                let before = &line[..number.start - offset];
+                let before = before.trim_end().trim_end_matches(ARROW).trim_end();
+                ranges.push(offset + before.len()..number.end);
+            }
+        }
+    };
+    let mut values = Vec::new();
+    for region in regions(text) {
+        match region {
+            Region::Table { body, .. } => {
+                let mut start = body.start;
+                for line in text[body].split_inclusive('\n') {
+                    clear_line(line, start);
+                    start += line.len();
+                }
+            }
+            Region::Prose(range) => {
+                for (_, setting) in settings(text, &range) {
+                    clear_line(&text[setting.clone()], setting.start);
+                }
+                let shown = references(text, &range).filter(|r| r.value.is_some());
+                values.extend(shown.map(|r| r.name_end..r.range.end - 1));
+            }
+        }
+    }
+    ranges.extend(values);
+    ranges.sort_by_key(|range| range.start);
+    let edits = ranges.into_iter().map(|range| Edit {
+        range,
+        text: String::new(),
+    });
+    edits.collect()
 }
 
 /// Makes the changes, which must be in order.
@@ -803,7 +860,12 @@ fn read_line(line: &str, offset: usize) -> Result<Option<Variable>, String> {
     let end = content.trim_end().len();
     let expression = expression.trim();
     let is_number = RESULT.is_match(expression);
-    let mut formula = Formula::parse(expression);
+    // Without a value, it is 0.
+    let mut formula = Formula::parse(if expression.is_empty() {
+        "0"
+    } else {
+        expression
+    });
     let mut old_results = Vec::new();
     let mut slot = Slot::New(offset + line.len());
     if let Some(arrow) = &arrow {
@@ -1307,7 +1369,19 @@ enum State {
     Failed,
 }
 
+/// Where the value of a source comes from.
+enum Found {
+    Variable(VariableId),
+    /// It is not defined, so it is 0.
+    Nothing,
+    /// The reason is among the problems.
+    Problem,
+}
+
 struct Problem {
+    /// The name, if this is only about a variable that is not defined. That counts as 0, but is
+    /// listed if there are other problems.
+    undefined: Option<String>,
     note: usize,
     line: usize,
     message: String,
@@ -1334,6 +1408,7 @@ struct Waiting {
 impl Calc<'_, '_> {
     fn problem(&mut self, note: usize, line: usize, message: String) {
         self.problems.push(Problem {
+            undefined: None,
             note,
             line,
             message,
@@ -1376,24 +1451,25 @@ impl Calc<'_, '_> {
         note
     }
 
-    fn look_up(&mut self, from: usize, source: &Source, line: usize) -> Option<VariableId> {
+    fn look_up(&mut self, from: usize, source: &Source, line: usize) -> Found {
         let note = match &source.link {
             None => from,
             Some(link) => match self.note(from, link) {
                 Ok(note) => note,
                 Err(message) => {
                     self.problem(from, line, message);
-                    return None;
+                    return Found::Problem;
                 }
             },
         };
         let name = &source.name;
         if let Some(variable) = self.notes[note].names.get(name) {
-            return Some((note, *variable));
+            return Found::Variable((note, *variable));
         }
         if let Some(line) = self.notes[note].unclosed {
             // It is probably in there.
             self.problem(note, line, NO_END.to_owned());
+            Found::Problem
         } else {
             let mut message = format!("\"{name}\" is not defined");
             if source.link.is_some() {
@@ -1402,9 +1478,14 @@ impl Calc<'_, '_> {
                     message += " (this note)";
                 }
             }
-            self.problem(from, line, message);
+            self.problems.push(Problem {
+                undefined: Some(name.clone()),
+                note: from,
+                line,
+                message,
+            });
+            Found::Nothing
         }
-        None
     }
 
     /// The value of a variable, after those it needs. Without recursion, as there can be
@@ -1430,20 +1511,22 @@ impl Calc<'_, '_> {
                 Err(_) => None,
             };
             if let Some(source) = source {
-                let needed = self.look_up(note, &source, line);
-                let state = needed.map(|id| (id, self.states.get(&id).copied()));
-                match state {
-                    Some((id, None)) => {
-                        self.states.insert(id, State::Busy);
-                        stack.push(waiting(id));
-                        continue; // Comes back to this source later.
-                    }
-                    Some((_, Some(State::Done(value)))) => top.values.push(value),
-                    Some((id, Some(State::Busy))) => {
-                        top.failed = true;
-                        self.report_circle(&stack, id);
-                    }
-                    Some((_, Some(State::Failed))) | None => top.failed = true,
+                match self.look_up(note, &source, line) {
+                    Found::Nothing => top.values.push(0.0),
+                    Found::Problem => top.failed = true,
+                    Found::Variable(id) => match self.states.get(&id).copied() {
+                        None => {
+                            self.states.insert(id, State::Busy);
+                            stack.push(waiting(id));
+                            continue; // Comes back to this source later.
+                        }
+                        Some(State::Done(value)) => top.values.push(value),
+                        Some(State::Busy) => {
+                            top.failed = true;
+                            self.report_circle(&stack, id);
+                        }
+                        Some(State::Failed) => top.failed = true,
+                    },
                 }
                 if let Some(top) = stack.last_mut() {
                     top.seen += 1;

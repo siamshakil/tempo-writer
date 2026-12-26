@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.9.5 |
+| Version | 0.9.6 |
 | Date | 2026-12-26 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
@@ -32,6 +32,7 @@ Numbers in notes stay correct with Calc: a note defines a value once, calculates
 - **Count down** from a set time. When it is over, the app shows "Time's up!", flashes the taskbar button and plays a sound. The sound can be turned off.
 - **Count up** from zero, until stopped or until a set time. A set time ends the same way as a countdown.
 - Set times go up to 10 hours, with presets of 20, 40 and 60 minutes. The length can be typed, such as `27s`, `5m`, `1m 30s` or `1:30`. A number on its own is in minutes.
+- **Date** (Ctrl+;) writes today's date at the cursor as `yyyy-mm-dd`, or over what is selected.
 - **Log time** (Ctrl+P) adds the timer's current time, such as `[00:12:34]`, on a new line at the end of the text. It is one undo step, and logged times are not counted as words.
   - From the second log on, it adds the time since the last one in that document: `[00:02:00] +1m 30s`. Pauses don't count. Each start of the timer from zero begins afresh.
   - If the timer is not in use, it adds the time of day instead, such as `[9:41 PM]`. A paused or finished timer is still in use until it is reset.
@@ -160,7 +161,9 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
 - **When:** with F9 or Ctrl+Shift+C, the button left of the theme button, or in the menu, and once when a note opens. If values change on opening, the note is marked as unsaved. Nothing is saved by itself. Notes without a `table` block or a value from another note are not touched.
 - One Calc is one undo step, and the cursor stays where it is.
 - **Errors:** with any error, nothing is written. All errors are listed with their line numbers. On opening, there is only a short notice.
-- An unknown `{name}` may be ordinary text, so it is only counted as a warning. An unknown `{name = 5}` is an error.
+- **Not defined is 0:** this goes for a name in a formula, for `{name = 5}` and `{[[note]].name}` in the text, and for a variable without a value (`x =`). A message names those that are not defined, also when a note opens, so that a typing mistake doesn't stay hidden. A note that can't be found is still an error.
+- An unknown `{name}` may be ordinary text, so it is left alone and only counted as a warning.
+- **Clear results** in the menu removes all results and values, and leaves the formulas and names: `{x = 6}` becomes `{x}`. It is one undo step. They come back when the note is calculated, also when it opens again.
 - **Numbers** are calculated in full precision and shown with up to 3 decimals, such as 15.123, without zeros at the end. A value closer to zero than 0.0005 is shown as 0, but is still used in full in other formulas.
 
 **Suggestions** appear in a box while typing:
@@ -206,6 +209,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Page Up / Page Down | Move by one screen (with Shift: select) |
 | F12 or Ctrl+Shift+Z | Zen mode on or off (on some laptops, F12 needs Fn) |
 | Ctrl+P | Log time |
+| Ctrl+; | Today's date at the cursor |
 | F9 or Ctrl+Shift+C | Calculate the note |
 | Ctrl+click | Open the note a link leads to |
 | Alt+V | Split view side by side, on or off |

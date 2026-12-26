@@ -78,8 +78,12 @@ enum Command {
     ResetTimer,
     StartPomodoro,
     LogTime,
+    /// Writes today's date at the cursor.
+    InsertDate,
     /// Calculates the active document.
     Calc,
+    /// Removes what Calc has written.
+    ClearResults,
     /// Edits the active tab's name.
     Rename,
     ToggleFullscreen,
@@ -100,7 +104,7 @@ enum Command {
 }
 
 /// Checked in order, so shortcuts with Shift must come before those without.
-const SHORTCUTS: [(Modifiers, Key, Command); 24] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 25] = [
     (CTRL_SHIFT, Key::S, Command::SaveAs),
     (Modifiers::COMMAND, Key::S, Command::Save),
     (Modifiers::COMMAND, Key::N, Command::New),
@@ -115,6 +119,7 @@ const SHORTCUTS: [(Modifiers, Key, Command); 24] = [
     // On some laptops, F12 does something else unless Fn is held.
     (CTRL_SHIFT, Key::Z, Command::ToggleZen),
     (Modifiers::COMMAND, Key::P, Command::LogTime),
+    (Modifiers::COMMAND, Key::Semicolon, Command::InsertDate),
     (Modifiers::NONE, Key::F9, Command::Calc),
     (CTRL_SHIFT, Key::C, Command::Calc),
     (
@@ -695,7 +700,18 @@ impl App {
                 self.focus_editor = true;
             }
             Command::LogTime => self.log_time(ctx, now),
+            Command::InsertDate => self.insert(ctx, &today()),
             Command::Calc => self.calculate_active(ctx, now),
+            Command::ClearResults => {
+                let edits = calc::clear(&self.docs[self.active].text);
+                self.apply_edits(ctx, self.active, &edits);
+                self.focus_editor = true;
+                let notice = match edits.len() {
+                    0 => "Calc: no results to clear".to_owned(),
+                    count => format!("Calc: {} cleared", counted(count, "result")),
+                };
+                self.notice = Some((notice.into(), now));
+            }
             Command::Rename => {
                 let doc = &self.docs[self.active];
                 self.rename = Some(Rename {
@@ -823,17 +839,47 @@ impl App {
         self.focus_editor = true;
     }
 
-    /// Calculates a document and writes the results into it. Returns the number of new values
-    /// and of warnings, or all errors, in which case nothing is written.
-    /// The first number is `None` if nothing changed.
+    /// Writes at the cursor of the active document, or over what is selected.
+    fn insert(&mut self, ctx: &egui::Context, new: &str) {
+        edit(ctx, &mut self.docs[self.active], |doc, cursor| {
+            let [a, b] = [cursor.primary, cursor.secondary].map(|c| byte_offset(&doc.text, c));
+            let start = a.min(b);
+            doc.text.replace_range(start..a.max(b), new);
+            CCursorRange::one(cursor_at(&doc.text, start + new.len()))
+        });
+        self.scroll_to_cursor = true;
+        self.focus_editor = true;
+    }
+
+    /// Makes changes as one undo step. The cursor stays at the same place in the text.
+    fn apply_edits(&mut self, ctx: &egui::Context, index: usize, edits: &[calc::Edit]) {
+        if edits.is_empty() {
+            return;
+        }
+        let doc = &mut self.docs[index];
+        // It may not have been on screen yet.
+        prepare_editor(ctx, editor_id(doc));
+        edit(ctx, doc, |doc, mut cursor| {
+            let text = calc::apply(&doc.text, edits);
+            for end in [&mut cursor.primary, &mut cursor.secondary] {
+                let at = calc::moved(byte_offset(&doc.text, *end), edits);
+                end.index = cursor_at(&text, at).index;
+            }
+            doc.text = text;
+            cursor
+        });
+    }
+
+    /// Calculates a document and writes the results into it. Returns what was done and whether
+    /// anything changed, or all errors, in which case nothing is written.
     fn calculate(
         &mut self,
         ctx: &egui::Context,
         index: usize,
-    ) -> Result<(Option<usize>, usize), Vec<String>> {
+    ) -> Result<(calc::Outcome, bool), Vec<String>> {
         let doc = &self.docs[index];
         if !calc::is_needed(&doc.text) {
-            return Ok((None, 0));
+            return Ok((calc::Outcome::default(), false));
         }
         // The same note always gets the same key, however it is linked to.
         let key_of = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -856,37 +902,26 @@ impl App {
             Ok((key, text))
         };
         let outcome = calc::calculate(&key, &doc.text, &mut fetch)?;
-        let edits = &outcome.edits;
-        if !edits.is_empty() {
-            let doc = &mut self.docs[index];
-            // It may not have been on screen yet.
-            prepare_editor(ctx, editor_id(doc));
-            edit(ctx, doc, |doc, mut cursor| {
-                let text = calc::apply(&doc.text, edits);
-                for end in [&mut cursor.primary, &mut cursor.secondary] {
-                    let at = calc::moved(byte_offset(&doc.text, *end), edits);
-                    end.index = cursor_at(&text, at).index;
-                }
-                doc.text = text;
-                cursor
-            });
-        }
-        let changed = (!edits.is_empty()).then_some(outcome.values);
-        Ok((changed, outcome.warnings))
+        self.apply_edits(ctx, index, &outcome.edits);
+        let changed = !outcome.edits.is_empty();
+        Ok((outcome, changed))
     }
 
     fn calculate_active(&mut self, ctx: &egui::Context, now: Instant) {
         self.focus_editor = true;
         self.finder.begin();
         match self.calculate(ctx, self.active) {
-            Ok((values, warnings)) => {
-                let mut notice = match values {
-                    None => "Calc: up to date".to_owned(),
-                    Some(0) => "Calc: old results removed".to_owned(),
-                    Some(values) => format!("Calc: {} updated", counted(values, "value")),
+            Ok((outcome, changed)) => {
+                let mut notice = match outcome.values {
+                    _ if !changed => "Calc: up to date".to_owned(),
+                    0 => "Calc: old results removed".to_owned(),
+                    values => format!("Calc: {} updated", counted(values, "value")),
                 };
-                if warnings > 0 {
-                    notice += &format!(", {}", counted(warnings, "warning"));
+                if outcome.warnings > 0 {
+                    notice += &format!(", {}", counted(outcome.warnings, "warning"));
+                }
+                if !outcome.undefined.is_empty() {
+                    notice += &format!(". {}", not_defined(&outcome.undefined));
                 }
                 self.notice = Some((notice.into(), now));
             }
@@ -905,7 +940,14 @@ impl App {
             let Some(index) = self.docs.iter().position(|d| d.id == id) else {
                 continue;
             };
-            if let Err(errors) = self.calculate(ctx, index) {
+            let result = self.calculate(ctx, index);
+            if let Ok((outcome, _)) = &result
+                && !outcome.undefined.is_empty()
+            {
+                let (name, names) = (self.docs[index].name(), not_defined(&outcome.undefined));
+                self.notice = Some((format!("Calc in {name}: {names}").into(), now));
+            }
+            if let Err(errors) = result {
                 let errors = counted(errors.len(), "error");
                 let notice = if index == self.active {
                     format!("Calc: {errors}. Press F9 for details.")
@@ -1271,6 +1313,20 @@ fn editor_id(doc: &Document) -> Id {
 /// The time of day, as shown in the status bar.
 fn clock() -> String {
     chrono::Local::now().format("%-I:%M %p").to_string()
+}
+
+fn today() -> String {
+    chrono::Local::now().format("%Y-%m-%d").to_string()
+}
+
+/// Says which names Calc took as 0, so that a typing mistake doesn't stay hidden.
+fn not_defined(names: &[String]) -> String {
+    const MAX_NAMES: usize = 3;
+    let shown = names[..names.len().min(MAX_NAMES)].join(", ");
+    match names.len().saturating_sub(MAX_NAMES) {
+        0 => format!("Not defined, so 0: {shown}"),
+        more => format!("Not defined, so 0: {shown} and {more} more"),
+    }
 }
 
 fn tab_label(doc: &Document) -> String {

@@ -162,7 +162,6 @@ fn t7_all_errors_are_listed() {
 #[test]
 fn formulas_that_cannot_be_read() {
     for (formula, expected) in [
-        ("", "expected a value after \"=\""),
         ("2 * (3 + 4", "expected \")\" after \"4\""),
         ("2 3", "expected an operator before \"3\""),
         ("10 % 3", "expected an operator before \"3\""),
@@ -173,17 +172,12 @@ fn formulas_that_cannot_be_read() {
         ("diff(1)", "\"diff\" takes two values"),
         ("div(1, 2, 3)", "\"div\" takes two values"),
         ("div(1, 0)", "division by zero"),
-        (
-            "[[main]].nope",
-            "\"nope\" is not defined in main.md (this note)",
-        ),
         ("min()", "expected a value after \"(\""),
         ("[[a]] + 1", "expected \".\" after \"[[a]]\""),
         ("sqrt(-1)", "the result is not a finite number"),
         ("tan(rad(90))", "the result is not a finite number"),
         ("10^400", "the result is not a finite number"),
         ("1 / (2 - 2)", "division by zero"),
-        ("inf + 1", "\"inf\" is not defined"),
     ] {
         assert_eq!(error(formula), expected, "{formula}");
     }
@@ -518,7 +512,6 @@ fn only_real_settings_in_the_text_count() {
     assert_eq!(calc(&named_set), table("set = 5") + "{set = 5}");
     let bad_name = errors("a\n{set 2x = 1}");
     assert_eq!(bad_name, ["Line 2: \"2x\" can't be used as a name"]);
-    assert_eq!(errors("{set x = y}"), ["Line 1: \"y\" is not defined"]);
     assert_eq!(errors("{set x = x + 1}").len(), 1);
     assert_eq!(errors("{set x = 1}\n```table\nx = 2\n```").len(), 1);
     assert_eq!(errors("{set pi = 3}").len(), 1);
@@ -539,4 +532,49 @@ fn suggests_in_a_setting() {
     ] {
         assert_eq!(typing(text), None, "{text}");
     }
+}
+
+#[test]
+fn what_is_not_defined_is_zero() {
+    let text = table("a =\nb = nope + 2  # c\nc = inf + nope\nd = [[main]].gone * 5\ne = a + 1")
+        + "{old = 7} {who} {[[b]].x} {set f = }\n";
+    let notes = [("main", text.as_str()), ("b", "nothing")];
+    let (out, outcome) = run(&notes).unwrap();
+    let expected = table(
+        "a =  ==> 0\nb = nope + 2  # c  ==> 2\nc = inf + nope  ==> 0\nd = [[main]].gone * 5  ==> 0\n\
+         e = a + 1  ==> 1",
+    ) + "{old = 0} {who} {[[b]].x = 0} {set f = ==> 0 }\n";
+    assert_eq!(out, expected);
+    assert_eq!(outcome.undefined, ["nope", "inf", "gone", "old", "x"]);
+    assert_eq!(outcome.warnings, 1);
+    // A second run changes nothing, and a value replaces the 0.
+    let again = run(&[("main", &out), ("b", "")]).unwrap().1;
+    assert_eq!(again.edits, []);
+    let out = calc(&table("a = 4  ==> 0\ne = a + 1  ==> 1"));
+    assert_eq!(out, table("a = 4\ne = a + 1  ==> 5"));
+    // With another problem, it is in the list.
+    assert_eq!(
+        errors(&table("a = nope\nb = 1 / nope")),
+        [
+            "Line 2: \"nope\" is not defined",
+            "Line 3: \"nope\" is not defined",
+            "Line 3: division by zero"
+        ]
+    );
+}
+
+#[test]
+fn clearing_leaves_what_was_written() {
+    let text =
+        table("w = 2\nx = 2*3  # six\ny =\nz = [[main]].x / 4") + "{x} {pi} {set k = x * 2} {who}";
+    let out = calc(&text);
+    assert!(out.contains("==> 6") && out.contains("==> 12"));
+    assert_eq!(apply(&out, &clear(&out)), text);
+    assert_eq!(clear(&text), []);
+    // Results in older formats, and in a note with errors.
+    let old = "```table\nx = 2*3    //6  # six\ny = 1 +\n==> 7\n```\n`{x = 5}` {x = 6}";
+    let new = "```table\nx = 2*3  # six\ny = 1 +\n```\n`{x = 5}` {x}";
+    assert_eq!(apply(old, &clear(old)), new);
+    // Not in a note without Calc.
+    assert_eq!(clear("{a = 5} ==> 6"), []);
 }

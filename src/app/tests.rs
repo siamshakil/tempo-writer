@@ -1749,3 +1749,43 @@ fn variables_set_in_the_text_are_suggested_and_calculated() {
     assert_eq!(active_text(&h), done);
     assert_eq!(notice(&h), "Calc: 2 values updated");
 }
+
+#[test]
+fn ctrl_semicolon_writes_the_date() {
+    let mut h = harness();
+    type_text(&mut h, "Due  soon");
+    for _ in 0..5 {
+        press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    }
+    press(&mut h, Modifiers::COMMAND, Key::Semicolon);
+    let date = today();
+    assert!(date.len() == 10 && date.as_bytes()[4] == b'-' && date.as_bytes()[7] == b'-');
+    assert_eq!(active_text(&h), format!("Due {date} soon"));
+    type_text(&mut h, "!");
+    assert_eq!(active_text(&h), format!("Due {date}! soon"));
+    press(&mut h, Modifiers::COMMAND, Key::A);
+    press(&mut h, Modifiers::COMMAND, Key::Semicolon);
+    assert_eq!(active_text(&h), date);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), format!("Due {date}! soon"));
+}
+
+#[test]
+fn undefined_names_are_shown_and_results_can_be_cleared() {
+    let text = "```table\nx = efort + 2\n```\n{x} mm";
+    let vault = Vault::new("calc-zero", &[("a.md", text)]);
+    let mut h = vault.open(&["a.md"]);
+    let done = "```table\nx = efort + 2  ==> 2\n```\n{x = 2} mm";
+    assert_eq!(active_text(&h), done);
+    // Also when it opens, as a typing mistake would give wrong results.
+    assert_eq!(notice(&h), "Calc in a.md: Not defined, so 0: efort");
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert_eq!(notice(&h), "Calc: up to date. Not defined, so 0: efort");
+
+    click(&mut h, "Menu");
+    click(&mut h, "Clear results");
+    assert_eq!(active_text(&h), text);
+    assert_eq!(notice(&h), "Calc: 2 results cleared");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), done);
+}

@@ -31,7 +31,11 @@ pub fn find(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
 pub fn target(link: &str) -> &str {
     let link = link.strip_prefix("[[").unwrap_or(link);
     let link = link.strip_suffix("]]").unwrap_or(link);
-    link.split(['|', '#']).next().unwrap_or_default().trim()
+    // In Markdown tables, Obsidian writes "\|" instead of "|".
+    let name = link
+        .split_once('|')
+        .map_or(link, |(name, _)| name.strip_suffix('\\').unwrap_or(name));
+    name.split('#').next().unwrap_or_default().trim()
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -203,6 +207,7 @@ mod tests {
             ("[[a b]]", "a b"),
             ("[[a|label]]", "a"),
             ("[[a#heading|label]]", "a"),
+            (r"[[a\|label]]", "a"),
             ("[[#heading]]", ""),
             ("x/y", "x/y"),
         ] {

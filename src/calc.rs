@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     f64::consts::PI,
     ops::Range,
     path::{Path, PathBuf},
@@ -1080,8 +1080,8 @@ impl Calc<'_, '_> {
             failed: false,
         };
         let mut stack = Vec::new();
-        if !self.states.contains_key(&id) {
-            self.states.insert(id, State::Busy);
+        if let Entry::Vacant(state) = self.states.entry(id) {
+            state.insert(State::Busy);
             stack.push(waiting(id));
         }
         while let Some(top) = stack.last_mut() {

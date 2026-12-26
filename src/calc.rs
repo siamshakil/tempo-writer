@@ -208,15 +208,9 @@ pub fn for_counting(text: &str, part: Range<usize>) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Three significant digits, but all of those before the point.
+/// Three decimals at most, without zeros at the end.
 pub fn format_number(value: f64) -> String {
-    let rounded = if value.fract() == 0.0 {
-        value
-    } else if value.abs() >= 1e3 {
-        value.round()
-    } else {
-        format!("{value:.2e}").parse().unwrap_or(value)
-    };
+    let rounded: f64 = format!("{value:.3}").parse().unwrap_or(value);
     // Adding zero turns -0 into 0.
     format!("{}", rounded + 0.0)
 }

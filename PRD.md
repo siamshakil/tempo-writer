@@ -156,7 +156,7 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
 - One Calc is one undo step, and the cursor stays where it is.
 - **Errors:** with any error, nothing is written. All errors are listed with their line numbers. On opening, there is only a short notice.
 - An unknown `{name}` may be ordinary text, so it is only counted as a warning. An unknown `{name = 5}` is an error.
-- **Numbers** are calculated in full precision and shown with 3 significant digits, but never without digits before the point: 0.333, 12.3 and 1235. Whole numbers are shown in full.
+- **Numbers** are calculated in full precision and shown with up to 3 decimals, such as 15.123, without zeros at the end. A value closer to zero than 0.0005 is shown as 0, but is still used in full in other formulas.
 
 **Wikilinks:** `[[note]]`, `[[note|label]]` and `[[note#heading]]` are shown in the accent colour. Ctrl+click opens the note, or goes to its tab. The heading is ignored. A missing note is not created.
 

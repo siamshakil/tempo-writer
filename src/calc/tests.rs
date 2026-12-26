@@ -474,3 +474,69 @@ fn names_of_an_unfinished_table() {
     let text = "```table\na = 1\nb = a *  ==> 5\n# c = 1\n```\nd = 1\n```table\ne = 2\na = 3\n";
     assert_eq!(variable_names(text), ["a", "b", "e"]);
 }
+
+#[test]
+fn variables_can_be_set_in_the_text() {
+    let text = "Use {set thk = 8} mm, so {set area = thk * width}.\n\n```table\nwidth = 20\n\
+        double = area * 2\n```\n{area} and { set  half=area/2 } and {pi}\n";
+    let out = "Use {set thk = 8} mm, so {set area = thk * width ==> 160}.\n\n```table\n\
+        width = 20\ndouble = area * 2  ==> 320\n```\n{area = 160} and { set  half=area/2 ==> 80 } \
+        and {pi = 3.142}\n";
+    assert_eq!(calc(text), out);
+    // A new value updates everything, and a plain number loses its result.
+    let out = calc(&out.replace("thk = 8", "thk = 10").replace("area/2", "7"));
+    assert!(
+        out.contains("width ==> 200}") && out.contains("half=7 }"),
+        "{out}"
+    );
+    // Other notes can use it.
+    let notes = [("main", "{[[b]].x}"), ("b", "{set x = 2 + 3}")];
+    assert_eq!(run(&notes).unwrap().0, "{[[b]].x = 5}");
+    assert!(is_needed("{set x = 1 + 1}") && !is_needed("{set} {x}"));
+    let words = "a {set x = 2 * 3 ==> 6} b {x = 6}";
+    assert_eq!(for_counting(words, 0..words.len()), "a x b x");
+    let names = variable_names("{set a = 1}\n```table\nb = 2\n```\n{set c = a}");
+    assert_eq!(names, ["a", "b", "c"]);
+}
+
+#[test]
+fn only_real_settings_in_the_text_count() {
+    // Ordinary text, code and math.
+    for text in [
+        "{set of parts = many}",
+        "{set}",
+        "{set x}",
+        "{reset x = 1 + 1}",
+        "`{set x = 1 + 1}`",
+        "```\n{set x = 1 + 1}\n```",
+        "$${set x = 1 + 1}$$",
+    ] {
+        assert_eq!(calc(text), text);
+    }
+    // A variable that is called "set".
+    let named_set = table("set = 5") + "{set = 1}";
+    assert_eq!(calc(&named_set), table("set = 5") + "{set = 5}");
+    let bad_name = errors("a\n{set 2x = 1}");
+    assert_eq!(bad_name, ["Line 2: \"2x\" can't be used as a name"]);
+    assert_eq!(errors("{set x = y}"), ["Line 1: \"y\" is not defined"]);
+    assert_eq!(errors("{set x = x + 1}").len(), 1);
+    assert_eq!(errors("{set x = 1}\n```table\nx = 2\n```").len(), 1);
+    assert_eq!(errors("{set pi = 3}").len(), 1);
+}
+
+#[test]
+fn suggests_in_a_setting() {
+    let found = typing("a {set area = 2 * th|}").unwrap();
+    assert_eq!((found.wanted, found.ending), (Wanted::Variable(None), ""));
+    assert_eq!(found.defines.as_deref(), Some("area"));
+    let found = typing("{set a = [[mo|").unwrap();
+    assert_eq!((found.wanted, found.ending), (Wanted::Note, "]]."));
+    for text in [
+        "{set th|",
+        "{set a = 2 ==> 5th|",
+        "{set a = 2} th|",
+        "`{set a = th|`",
+    ] {
+        assert_eq!(typing(text), None, "{text}");
+    }
+}

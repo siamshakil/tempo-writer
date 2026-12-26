@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.9.4 |
+| Version | 0.9.5 |
 | Date | 2026-12-26 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
@@ -154,6 +154,7 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
   - Results are shown at the right edge of the text. That is only on screen: in the file there are two spaces before `==>`. A line that is too long wraps as usual.
   - The cursor stays out of results. End goes to the end of the formula, Enter there starts a line below, and Delete there removes the result.
   - Version 0.9.1 wrote `//50` after the formula, and 0.9.3 wrote `==> 50` on the line below. These results are moved when the note is calculated.
+- **Variables in the text:** `{set thk = 8}` defines a variable without a table. It works like one in a table, also for other notes. A formula gets its result before the bracket: `{set area = thk * 20 ==> 160}`. It has to be on one line, and a name can only be defined once in a note.
 - **In the text**, `{name}` becomes `{name = value}`, and `{[[note]].name}` works the same way. Later, only the value changes. Code and math (`$...$` and `$$...$$`) are left alone.
 - **Values from other notes** are calculated from the formulas there, also through several notes. The old results are not used, and the other note is never changed. If it is open in a tab, its unsaved text counts.
 - **When:** with F9 or Ctrl+Shift+C, the button left of the theme button, or in the menu, and once when a note opens. If values change on opening, the note is marked as unsaved. Nothing is saved by itself. Notes without a `table` block or a value from another note are not touched.

@@ -1,4 +1,4 @@
-//! Variables and formulas in `table` blocks, and their values in the text. Knows nothing about
+//! Variables and formulas in `table` blocks and in `{set name = value}`, and their values in the text. Knows nothing about
 //! files: a function that is passed in finds the text of other notes.
 
 use std::{
@@ -37,6 +37,13 @@ static REFERENCE: LazyLock<Regex> = LazyLock::new(|| {
     pattern(r"\{[ \t]*(?:\[\[([^\[\]\n]+)\]\]\.)?([\p{L}_]\w*)[ \t]*(?:=([^{}\n]*))?\}")
 });
 
+/// `{set name = expression}`. More words before the `=` make it ordinary text.
+static SETTING: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"\{[ \t]*set[ \t]+([^\s{}=]+[ \t]*=[^{}\n]*)\}"));
+/// The same while it is being typed, up to the cursor.
+static OPEN_SETTING: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"\{[ \t]*set[ \t]+([^\s{}=]+)[ \t]*=[^{}\n]*$"));
+
 /// Replaces a part of the text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Edit {
@@ -63,7 +70,10 @@ pub fn is_needed(text: &str) -> bool {
     has_syntax(text)
         && regions(text).iter().any(|region| match region {
             Region::Table { .. } => true,
-            Region::Prose(range) => references(text, range).any(|r| r.source.link.is_some()),
+            Region::Prose(range) => {
+                references(text, range).any(|r| r.source.link.is_some())
+                    || settings(text, range).next().is_some()
+            }
         })
 }
 
@@ -101,7 +111,9 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
         let variable = &calc.notes[0].variables[i];
         removals.extend(variable.old_results.iter().cloned());
         match (&variable.slot, value.map(format_number)) {
-            (Some(Slot::New(at)), Some(value)) => edit(*at..*at, format!("  {ARROW} {value}")),
+            (Some(Slot::New(at)), Some(value)) => {
+                edit(*at..*at, format!("{} {ARROW} {value}", variable.space))
+            }
             (Some(Slot::Result(range)), Some(value)) => {
                 let empty = text[range.clone()].trim().is_empty();
                 let space = if empty { " " } else { "" };
@@ -210,8 +222,13 @@ pub fn for_counting(text: &str, part: Range<usize>) -> Cow<'_, str> {
         match region {
             Region::Table { whole, .. } => replace(whole, "\n"),
             Region::Prose(range) => {
-                for reference in references(text, &range) {
-                    replace(reference.range, "x");
+                let values = references(text, &range).map(|r| r.range);
+                let mut words: Vec<_> = values
+                    .chain(settings(text, &range).map(|(whole, _)| whole))
+                    .collect();
+                words.sort_by_key(|range| range.start);
+                for range in words {
+                    replace(range, "x");
                 }
             }
         }
@@ -271,6 +288,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
     let formula_start = link.map_or(last.get(0)?.start(), |start| start - 2);
     let lead = &before[..formula_start];
     let after_bracket = lead.trim_end_matches([' ', '\t']).ends_with('{');
+    let setting = OPEN_SETTING.captures(before).and_then(|found| found.get(1));
     if link.is_none() && !after_bracket && !lead.contains('=') {
         return None;
     }
@@ -282,7 +300,14 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
     });
     let in_table = region?;
     let mut defines = None;
-    if in_table {
+    // After the "=" of a definition.
+    let in_formula = in_table || setting.is_some();
+    if let Some(name) = setting.filter(|_| !in_table) {
+        if before[name.end()..].contains(ARROW) {
+            return None;
+        }
+        defines = Some(name.as_str().to_owned());
+    } else if in_table {
         let (slashes, comment) = split_line(before);
         let is_comment = slashes.is_some() || comment < before.len();
         let (name, _) = lead.split_once('=')?;
@@ -291,7 +316,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
         }
         defines = Some(name.trim().to_owned());
     }
-    let is_formula = in_table || after_bracket;
+    let is_formula = in_formula || after_bracket;
     if let Some(start) = link {
         let ending = match (after.starts_with("]]"), is_formula) {
             (true, _) => "",
@@ -306,7 +331,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
         });
     }
     let other = last.get(1).map(|link| link.as_str().to_owned());
-    if in_table {
+    if in_formula {
         // Not after every operator, and not in numbers such as "2e5".
         let in_word = lead.ends_with(|c: char| c.is_alphanumeric() || c == '.' || c == '_');
         if in_word || (other.is_none() && name_start == before.len()) {
@@ -316,7 +341,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
         return None;
     }
     let end = at + REST_OF_NAME.find(after).map_or(0, |rest| rest.len());
-    let closed = in_table || REST_OF_REFERENCE.is_match(&text[end..]);
+    let closed = in_formula || REST_OF_REFERENCE.is_match(&text[end..]);
     Some(Typing {
         wanted: Wanted::Variable(other),
         range: line + name_start..end,
@@ -332,10 +357,11 @@ pub fn variable_names(text: &str) -> Vec<String> {
         return names;
     }
     for region in regions(text) {
-        let Region::Table { body, .. } = region else {
-            continue;
+        let lines: Vec<&str> = match region {
+            Region::Table { body, .. } => text[body].lines().collect(),
+            Region::Prose(range) => settings(text, &range).map(|(_, r)| &text[r]).collect(),
         };
-        for line in text[body].lines() {
+        for line in lines {
             if read_result(line).is_none()
                 && let Ok(Some(variable)) = read_line(line, 0)
                 && !names.contains(&variable.name)
@@ -610,6 +636,22 @@ fn references<'a>(text: &'a str, range: &Range<usize>) -> impl Iterator<Item = R
         })
 }
 
+/// Each `{set name = expression}`: all of it, and the part after `set`.
+fn settings<'a>(
+    text: &'a str,
+    range: &Range<usize>,
+) -> impl Iterator<Item = (Range<usize>, Range<usize>)> + 'a {
+    let offset = range.start;
+    let found = SETTING.captures_iter(&text[range.clone()]);
+    found.filter_map(move |found| {
+        let place = |i| {
+            let range = found.get(i)?.range();
+            Some(range.start + offset..range.end + offset)
+        };
+        Some((place(0)?, place(1)?))
+    })
+}
+
 // ---- Tables ----
 
 struct Note {
@@ -633,6 +675,8 @@ struct Variable {
     again: Vec<usize>,
     /// Nowhere for a plain number, or after an error.
     slot: Option<Slot>,
+    /// What comes before the space and the arrow of a new result.
+    space: &'static str,
     /// Results in other places, such as `//50` from version 0.9.1.
     old_results: Vec<Range<usize>>,
 }
@@ -661,6 +705,7 @@ impl Note {
                 closed,
             } = region
             else {
+                note.read_settings(text, &region);
                 continue;
             };
             let mut line = line_at(text, whole.start);
@@ -690,6 +735,25 @@ impl Note {
             }
         }
         note
+    }
+
+    /// Reads what is defined in the text.
+    fn read_settings(&mut self, text: &str, region: &Region) {
+        let Region::Prose(range) = region else {
+            return;
+        };
+        for (whole, setting) in settings(text, range) {
+            let line = line_at(text, whole.start);
+            match read_line(&text[setting.clone()], setting.start) {
+                Ok(None) => {}
+                Ok(Some(mut variable)) => {
+                    variable.line = line;
+                    variable.space = "";
+                    self.add(variable);
+                }
+                Err(message) => self.bad_lines.push((line, message)),
+            }
+        }
     }
 
     fn add(&mut self, variable: Variable) {
@@ -774,6 +838,7 @@ fn read_line(line: &str, offset: usize) -> Result<Option<Variable>, String> {
         formula,
         again: Vec::new(),
         slot: (!is_number).then_some(slot),
+        space: " ",
         old_results,
     }))
 }

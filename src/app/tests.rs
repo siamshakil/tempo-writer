@@ -1733,3 +1733,19 @@ fn results_are_at_the_right_edge_and_the_cursor_stays_out() {
     press(&mut h, Modifiers::NONE, Key::Backspace);
     assert!(active_text(&h).contains("x = 2 * 3 + 10y = 1\n"));
 }
+
+#[test]
+fn variables_set_in_the_text_are_suggested_and_calculated() {
+    let mut h = harness();
+    type_text(&mut h, "Use {set thk = 8} mm, {set area = ");
+    type_slowly(&mut h, "th");
+    assert_eq!(suggested(&h), ["thk"]);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    type_slowly(&mut h, " * 20} and {ar");
+    assert_eq!(suggested(&h), ["area"]);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    press(&mut h, Modifiers::NONE, Key::F9);
+    let done = "Use {set thk = 8} mm, {set area = thk * 20 ==> 160} and {area = 160}";
+    assert_eq!(active_text(&h), done);
+    assert_eq!(notice(&h), "Calc: 2 values updated");
+}

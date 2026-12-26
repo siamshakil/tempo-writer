@@ -69,7 +69,7 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm.
 
 ![A bracket note on the left calculates with values from a motor note on the right](docs/calc-linked-notes.png)
 
-TempoWriter shows the results in the table at the right edge of the text. Notes are also calculated when they open. While you type, a box suggests variables and links. Ctrl+click on a `[[link]]` opens that note, and Ctrl+E shows the files around it. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
+TempoWriter shows the results in the table at the right edge of the text. You can also set a variable in the text itself, with `{set thk = 8}`. Notes are also calculated when they open. While you type, a box suggests variables and links. Ctrl+click on a `[[link]]` opens that note, and Ctrl+E shows the files around it. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
 
 ## More features
 

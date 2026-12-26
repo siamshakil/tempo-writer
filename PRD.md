@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.9.2 |
+| Version | 0.9.3 |
 | Date | 2026-12-26 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
@@ -120,7 +120,7 @@ Numbers in notes stay correct with Calc: a note defines a value once, calculates
 - Theme, text size, line length, wrapping, line numbers and font are together in the Appearance window, in the menu.
 - Full screen, which hides the title bar.
 - **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
-- Own title bar and app icon.
+- Own title bar and app icon. The title bar has buttons for Calc, the theme and split view. The last one opens two panes side by side, and closes split view in either direction.
 
 ### 3.8 Calc and wikilinks
 

@@ -1496,6 +1496,23 @@ fn the_title_bar_has_a_calc_button() {
 }
 
 #[test]
+fn the_title_bar_has_a_split_view_button() {
+    let mut h = harness();
+    let places = ["Change theme", "Split view", "Minimize"].map(|b| h.get_by_label(b).rect());
+    assert!(places.is_sorted_by(|a, b| a.right() <= b.left() + 1.0));
+    click(&mut h, "Split view");
+    let split = h.state().split.unwrap();
+    assert!(split.direction == Direction::SideBySide);
+    // It closes stacked panes too.
+    press(&mut h, Modifiers::ALT, Key::H);
+    assert!(h.state().split.unwrap().direction == Direction::Stacked);
+    click(&mut h, "Split view");
+    assert!(h.state().split.is_none());
+    type_text(&mut h, "text");
+    assert_eq!(active_text(&h), "text");
+}
+
+#[test]
 fn old_results_are_converted_on_opening() {
     let old = "```table\na = 2 * 3    //6  # six\n```\n{a = 6}\n";
     let vault = Vault::new("calc-old", &[("old.md", old)]);

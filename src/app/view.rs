@@ -144,9 +144,15 @@ impl App {
     }
 
     fn title_bar(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
-        match title_bar::show(ui, &self.title, self.theme.name()) {
+        let is_split = self.split.is_some();
+        match title_bar::show(ui, &self.title, self.theme.name(), is_split) {
             Some(title_bar::Clicked::Theme) => self.theme = self.theme.next(),
             Some(title_bar::Clicked::Calc) => commands.push(Command::Calc),
+            Some(title_bar::Clicked::Split) => {
+                // The same direction again closes it.
+                let direction = self.split.map_or(Direction::SideBySide, |s| s.direction);
+                commands.push(Command::ToggleSplit(direction));
+            }
             None => {}
         }
     }

@@ -16,7 +16,7 @@ If you are preparing for qualification exams like IELTS or GRE, this might help 
 
 ## Work on two notes at once
 
-Split view shows two notes side by side (Alt+V) or stacked (Alt+H), so you can keep an outline open next to the draft. Drag the line between them to resize. Word count, search and logged times follow the note you are writing in.
+Split view shows two notes side by side (Alt+V, or the button in the title bar) or stacked (Alt+H), so you can keep an outline open next to the draft. Drag the line between them to resize. Word count, search and logged times follow the note you are writing in.
 
 ## Find and replace, three ways
 

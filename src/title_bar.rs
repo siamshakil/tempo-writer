@@ -15,10 +15,11 @@ const RESIZE_EDGE: f32 = 5.0;
 pub enum Clicked {
     Theme,
     Calc,
+    Split,
 }
 
 /// Fills the available space. Returns which of the app's own buttons was clicked.
-pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> Option<Clicked> {
+pub fn show(ui: &mut Ui, title: &str, theme_name: &str, is_split: bool) -> Option<Clicked> {
     let rect = ui.max_rect();
     let maximized = is_maximized(ui);
 
@@ -75,6 +76,17 @@ pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> Option<Clicked> {
         send(ui, ViewportCommand::Minimized(true));
     }
 
+    let (split, stroke) = button(ui, next(), "Split view", false);
+    let area = Rect::from_center_size(split.rect.center(), vec2(14.0, 11.0));
+    ui.painter().rect_stroke(area, 1.5, stroke, kind);
+    ui.painter()
+        .line_segment([area.center_top(), area.center_bottom()], stroke);
+    let split = split.on_hover_text(if is_split {
+        "Close split view"
+    } else {
+        "Split view (Alt+V)"
+    });
+
     let (theme, stroke) = button(ui, next(), "Change theme", false);
     let c = theme.rect.center();
     ui.painter().circle_filled(c, 3.5, stroke.color);
@@ -105,6 +117,8 @@ pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> Option<Clicked> {
     );
     if theme.clicked() {
         Some(Clicked::Theme)
+    } else if split.clicked() {
+        Some(Clicked::Split)
     } else {
         calc.clicked().then_some(Clicked::Calc)
     }

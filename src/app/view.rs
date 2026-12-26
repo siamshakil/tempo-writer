@@ -55,7 +55,13 @@ impl App {
                     commands.push(Command::CloseTab(self.docs[self.active].id));
                 }
             });
-            // Esc first closes an open menu, or stops renaming.
+            // Esc first closes the suggestions, an open menu, or stops renaming.
+            if self.suggestions.is_some()
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.suggestions = None;
+                self.focus_editor = true;
+            }
             if self.rename.is_none()
                 && (self.search_open || self.zen)
                 && !Popup::is_any_open(ui.ctx())
@@ -118,6 +124,7 @@ impl App {
         self.appearance_window(ui.ctx(), p);
         self.motion_window(ui.ctx(), p);
         if !commands.is_empty() {
+            self.suggestions = None;
             self.finish_rename();
         }
         for command in commands {
@@ -502,6 +509,13 @@ impl App {
         }
 
         let has_dialog = self.dialog.is_some();
+        if active {
+            self.suggestion_keys(ui, index);
+        }
+        let typed = ui.input(|i| {
+            let mut events = i.events.iter();
+            events.any(|e| matches!(e, egui::Event::Text(_) | egui::Event::Ime(_)))
+        });
         let font = self.editor_font(ui.ctx());
         let row_height = ui.fonts_mut(|f| f.row_height(&font));
         let number_font = FontId::new(font.size * 0.75, font.family.clone());
@@ -769,8 +783,11 @@ impl App {
                 })
                 .inner
         });
+        let output = output.inner;
+        if active {
+            self.show_suggestions(ui, p, index, &output, typed);
+        }
         if self.line_numbers {
-            let output = output.inner;
             let cursor = output.cursor_range.map(|range| {
                 let row = output.galley.pos_from_cursor(range.primary);
                 row.center().y + output.galley_pos.y
@@ -791,6 +808,124 @@ impl App {
                 let font = number_font.clone();
                 painter.text(at, Align2::RIGHT_CENTER, number, font, color);
             }
+        }
+    }
+
+    /// Keys for the suggestions, before the text box sees them.
+    fn suggestion_keys(&mut self, ui: &Ui, index: usize) {
+        let has_dialog = self.dialog.is_some();
+        let doc = self.docs[index].id;
+        let Some(suggestions) = self
+            .suggestions
+            .as_mut()
+            .filter(|s| s.doc == doc && !has_dialog)
+        else {
+            self.suggestions = None;
+            return;
+        };
+        let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        let count = suggestions.items.len();
+        if pressed(Key::ArrowDown) {
+            suggestions.selected = (suggestions.selected + 1) % count;
+        }
+        if pressed(Key::ArrowUp) {
+            suggestions.selected = (suggestions.selected + count - 1) % count;
+        }
+        if pressed(Key::Tab) || (self.suggestion_is_new() && pressed(Key::Enter)) {
+            self.accept_suggestion(ui.ctx());
+        }
+    }
+
+    /// The box with suggestions, below what is being typed.
+    fn show_suggestions(
+        &mut self,
+        ui: &Ui,
+        p: &Palette,
+        index: usize,
+        output: &egui::text_edit::TextEditOutput,
+        typed: bool,
+    ) {
+        const ROW: f32 = 27.0;
+        const WIDTH: f32 = 300.0;
+        // There is none while the mouse is pressed on the box.
+        let range = output.cursor_range;
+        if output.response.changed()
+            && (typed || self.suggestions.is_some())
+            && let Some(range) = range
+        {
+            if range.is_empty() {
+                let at = byte_offset(&self.docs[index].text, range.primary);
+                self.suggest(index, at);
+            } else {
+                self.suggestions = None;
+            }
+        }
+        let mouse = ui.input(|i| i.pointer.hover_pos());
+        let focused = output.response.has_focus() || self.focus_editor;
+        let Some(suggestions) = self.suggestions.as_mut().filter(|s| {
+            let on_box = mouse.is_some_and(|mouse| s.area.contains(mouse));
+            let same = range.is_none_or(|r| r.is_empty() && r.primary.index.0 == s.cursor);
+            same && (focused || on_box)
+        }) else {
+            self.suggestions = None;
+            return;
+        };
+
+        let start = cursor_at(&self.docs[index].text, suggestions.range.start);
+        let word = output.galley.pos_from_cursor(start);
+        let word = word.translate(output.galley_pos.to_vec2());
+        let window = ui.ctx().content_rect();
+        let size = vec2(WIDTH, suggestions.items.len() as f32 * ROW + 10.0);
+        let left = (word.left() - 14.0).min(window.right() - WIDTH - 8.0);
+        let below = word.bottom() + 5.0;
+        let top = if below + size.y < window.bottom() {
+            below
+        } else {
+            word.top() - 5.0 - size.y
+        };
+        suggestions.area = Rect::from_min_size(egui::pos2(left.max(8.0), top), size);
+        let mut clicked = false;
+        egui::Area::new(Id::unique("suggestions"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(suggestions.area.min)
+            .show(ui.ctx(), |ui| {
+                let (rect, _) = ui.allocate_exact_size(size, Sense::click());
+                let stroke = Stroke::new(1.0, p.border);
+                ui.painter()
+                    .rect(rect, 10.0, p.popup, stroke, StrokeKind::Inside);
+                for (i, item) in suggestions.items.iter().enumerate() {
+                    let top = rect.top() + 5.0 + i as f32 * ROW;
+                    let row = egui::pos2(rect.left() + 5.0, top);
+                    let row = Rect::from_min_size(row, vec2(WIDTH - 10.0, ROW));
+                    let id = Id::unique(("suggestion", i));
+                    let response = ui.interact(row, id, Sense::click());
+                    let name = format!("{} {}", item.label, item.detail);
+                    let name = name.trim_end();
+                    response.widget_info(|| WidgetInfo::labeled(Role::ListBoxOption, true, name));
+                    if i == suggestions.selected {
+                        let color = p.accent.gamma_multiply(0.3);
+                        ui.painter().rect_filled(row, 6.0, color);
+                    } else if response.hovered() {
+                        ui.painter().rect_filled(row, 6.0, p.hover);
+                    }
+                    let painter = ui.painter().with_clip_rect(row.shrink2(vec2(6.0, 0.0)));
+                    let font = FontId::proportional(13.5);
+                    let at = row.left_center() + vec2(9.0, 0.0);
+                    let label = painter.text(at, Align2::LEFT_CENTER, &item.label, font, p.text);
+                    // Only as much of the detail as there is space for.
+                    let rest = row.with_min_x(label.right() + 12.0);
+                    let painter = painter.with_clip_rect(rest.intersect(painter.clip_rect()));
+                    let at = row.right_center() - vec2(9.0, 0.0);
+                    let font = FontId::proportional(12.0);
+                    painter.text(at, Align2::RIGHT_CENTER, &item.detail, font, p.muted);
+                    if response.clicked() {
+                        suggestions.selected = i;
+                        clicked = true;
+                    }
+                }
+            });
+        if clicked {
+            self.accept_suggestion(ui.ctx());
         }
     }
 

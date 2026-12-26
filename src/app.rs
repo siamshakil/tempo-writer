@@ -1,5 +1,6 @@
 //! The app's state and what its commands do. How it looks is in `view`.
 
+mod suggest;
 mod view;
 
 #[cfg(test)]
@@ -21,6 +22,7 @@ use eframe::egui::{
     util::undoer::{Settings, Undoer},
 };
 
+use self::suggest::Suggestions;
 use crate::{
     calc,
     cursor::Cursor,
@@ -231,6 +233,7 @@ pub struct App {
     uncalculated: Vec<u64>,
     /// A link to follow, and the document it is in.
     clicked_link: Option<(u64, String)>,
+    suggestions: Option<Suggestions>,
     tree: Tree,
     tree_open: bool,
     /// Moves the keyboard to the tree.
@@ -314,6 +317,7 @@ impl App {
             finder: Finder::default(),
             uncalculated: Vec::new(),
             clicked_link: None,
+            suggestions: None,
             tree: Tree::default(),
             tree_open: false,
             focus_tree: false,

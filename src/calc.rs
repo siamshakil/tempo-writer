@@ -231,6 +231,122 @@ fn line_at(text: &str, at: usize) -> usize {
     text[..at].matches('\n').count() + 1
 }
 
+// ---- Suggestions ----
+
+/// Something that is being typed, and could be completed.
+#[derive(Debug, PartialEq)]
+pub struct Typing {
+    pub wanted: Wanted,
+    /// What has been typed so far, and the rest of the word after the cursor.
+    pub range: Range<usize>,
+    /// What still has to come after it, such as `}`.
+    pub ending: &'static str,
+    /// The variable that this line defines, which can't be used in it.
+    pub defines: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Wanted {
+    Note,
+    /// In this note, or in the one with this link.
+    Variable(Option<String>),
+}
+
+static LAST_NAME: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?:\[\[([^\[\]\n]+)\]\]\.)?((?:[\p{L}_]\w*)?)$"));
+static REST_OF_NAME: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\w*"));
+/// What follows the name in `{name = value}`.
+static REST_OF_REFERENCE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^[ \t]*(?:=[^{}\n]*)?\}"));
+
+/// What is being typed at this place, if it is a link, or a variable in a formula or after `{`.
+pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
+    let line = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let before = &text[line..at];
+    let after = &text[at..];
+    // First what is quick to see, as this happens while typing.
+    let link = before.rfind("[[").map(|i| i + 2);
+    let link = link.filter(|start| !before[*start..].contains(['[', ']', '|', '#']));
+    let last = LAST_NAME.captures(before)?;
+    let name_start = last.get(2)?.start();
+    let formula_start = link.map_or(last.get(0)?.start(), |start| start - 2);
+    let lead = &before[..formula_start];
+    let after_bracket = lead.trim_end_matches([' ', '\t']).ends_with('{');
+    if link.is_none() && !after_bracket && !lead.contains('=') {
+        return None;
+    }
+
+    let region = regions(text).into_iter().find_map(|region| match region {
+        Region::Prose(range) if range.start < at && at <= range.end => Some(false),
+        Region::Table { body, .. } if body.start <= at && at <= body.end => Some(true),
+        _ => None,
+    });
+    let in_table = region?;
+    let mut defines = None;
+    if in_table {
+        let (slashes, comment) = split_line(before);
+        let is_comment = slashes.is_some() || comment < before.len();
+        let (name, _) = lead.split_once('=')?;
+        if is_comment || before.trim_start().starts_with(ARROW) {
+            return None;
+        }
+        defines = Some(name.trim().to_owned());
+    }
+    let is_formula = in_table || after_bracket;
+    if let Some(start) = link {
+        let ending = match (after.starts_with("]]"), is_formula) {
+            (true, _) => "",
+            (false, true) => "]].",
+            (false, false) => "]]",
+        };
+        return Some(Typing {
+            wanted: Wanted::Note,
+            range: line + start..at,
+            ending,
+            defines,
+        });
+    }
+    let other = last.get(1).map(|link| link.as_str().to_owned());
+    if in_table {
+        // Not after every operator, and not in numbers such as "2e5".
+        let in_word = lead.ends_with(|c: char| c.is_alphanumeric() || c == '.' || c == '_');
+        if in_word || (other.is_none() && name_start == before.len()) {
+            return None;
+        }
+    } else if !after_bracket {
+        return None;
+    }
+    let end = at + REST_OF_NAME.find(after).map_or(0, |rest| rest.len());
+    let closed = in_table || REST_OF_REFERENCE.is_match(&text[end..]);
+    Some(Typing {
+        wanted: Wanted::Variable(other),
+        range: line + name_start..end,
+        ending: if closed { "" } else { "}" },
+        defines,
+    })
+}
+
+/// The variables of a note, also in a table that is still being written.
+pub fn variable_names(text: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    if !has_syntax(text) {
+        return names;
+    }
+    for region in regions(text) {
+        let Region::Table { body, .. } = region else {
+            continue;
+        };
+        for line in text[body].lines() {
+            if read_result(line).is_none()
+                && let Ok(Some(variable)) = read_line(line, 0)
+                && !names.contains(&variable.name)
+            {
+                names.push(variable.name);
+            }
+        }
+    }
+    names
+}
+
 // ---- The parts of a note ----
 
 #[derive(Debug, PartialEq)]

@@ -1553,3 +1553,96 @@ fn file_tree_opens_notes_with_mouse_and_keyboard() {
     press(&mut h, Modifiers::NONE, Key::F12);
     assert!(h.query_by_label("three.txt").is_none());
 }
+
+fn suggested(h: &Harness<'static, App>) -> Vec<String> {
+    let suggestions = h.state().suggestions.as_ref();
+    let items = suggestions.map(|s| s.items.iter().map(|item| item.label.clone()));
+    items.into_iter().flatten().collect()
+}
+
+/// Letter by letter, as from the keyboard.
+fn type_slowly(h: &mut Harness<'static, App>, text: &str) {
+    for letter in text.chars() {
+        h.event(egui::Event::Text(letter.to_string()));
+        h.run_steps(2);
+    }
+}
+
+#[test]
+fn suggests_variables_of_this_note() {
+    let mut h = harness();
+    type_text(&mut h, "```table\nthk = 8\nthread = 2\nwidth = 3\nx = ");
+    type_slowly(&mut h, "th");
+    assert_eq!(suggested(&h), ["thk", "thread", "width"]);
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(active_text(&h).ends_with("x = thread"));
+    assert!(suggested(&h).is_empty());
+    // A name that is complete: Enter is only a new line.
+    type_slowly(&mut h, " + thk");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(active_text(&h).ends_with("x = thread + thk\n"));
+    type_text(&mut h, "```\n");
+
+    // In the text, with the bracket that is missing.
+    type_slowly(&mut h, "{wi");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    type_slowly(&mut h, " mm");
+    assert!(active_text(&h).ends_with("```\n{width} mm"));
+    // One undo takes it back to what was typed.
+    type_slowly(&mut h, " {thr");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert!(active_text(&h).ends_with(" mm {thr"));
+}
+
+#[test]
+fn suggestions_close_without_side_effects() {
+    let mut h = harness();
+    type_text(&mut h, "```table\nthk = 8\n```\n");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    h.state_mut().focus_editor = true;
+    h.run_steps(3);
+    type_slowly(&mut h, "{t");
+    assert_eq!(suggested(&h), ["thk"]);
+    // Esc closes them, but not the search bar.
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(suggested(&h).is_empty() && h.state().search_open);
+    type_slowly(&mut h, "h");
+    assert_eq!(suggested(&h), ["thk"]);
+    // Moving the cursor closes them, and does not open them again.
+    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    assert!(suggested(&h).is_empty());
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert!(suggested(&h).is_empty());
+    type_slowly(&mut h, "k");
+    press(&mut h, Modifiers::COMMAND, Key::N);
+    assert!(suggested(&h).is_empty());
+    assert!(h.state().docs[0].text.ends_with("{thk"));
+}
+
+#[test]
+fn suggests_links_and_values_of_other_notes() {
+    let notes = [("main.md", ""), ("part.md", PART), ("sub/party.md", "")];
+    let vault = Vault::new("suggest", &notes);
+    let mut h = vault.open(&["part.md", "main.md"]);
+    type_slowly(&mut h, "see [[par");
+    assert_eq!(suggested(&h), ["part", "party"]);
+    // With the mouse.
+    click(&mut h, "party sub");
+    type_slowly(&mut h, ". ");
+    assert_eq!(active_text(&h), "see [[party]]. ");
+
+    // A variable of an open note, with its link.
+    type_slowly(&mut h, "{thi");
+    click(&mut h, "thickness part.md");
+    assert!(active_text(&h).ends_with(". {[[part]].thickness}"));
+    // First the note, and then its variable.
+    type_slowly(&mut h, " {[[par");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(suggested(&h), ["thickness"]);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(active_text(&h).ends_with("thickness} {[[part]].thickness}"));
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert!(active_text(&h).ends_with(" {[[part]].thickness = 6}"));
+}

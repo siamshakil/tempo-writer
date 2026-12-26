@@ -2766,7 +2766,7 @@ dependencies = [
 
 [[package]]
 name = "tempo-write"
-version = "0.9.1"
+version = "0.9.2"
 dependencies = [
  "chrono",
  "eframe",

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.9.1 |
+| Version | 0.9.2 |
 | Date | 2026-12-26 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
@@ -130,8 +130,10 @@ Numbers in notes stay correct with Calc: a note defines a value once, calculates
 ```table
 # plate
 var = 10
-var2 = var * 5    //50
-thk = [[motor-plate]].thickness    //6
+var2 = var * 5
+==> 50
+thk = [[motor-plate]].thickness
+==> 6
 ```
 
 We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-plate]].thickness = 6} mm.
@@ -145,18 +147,27 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
   |---|---|
   | Operators | `+ - * / ^` and brackets. `2^3^2` is 512, and `-2^2` is -4 |
   | Percent | After a value: `5%` is 0.05, so `10 + 5%` is 10.05, not 10.5 |
-  | Functions | `sqrt abs min max round floor ceil sin cos tan rad`. Angles are in radians: `sin(rad(30))` |
+  | Functions | `sqrt abs round floor ceil sin cos tan rad`. Angles are in radians: `sin(rad(30))` |
+  | With several values | `sum multi avg min max`, such as `avg(a, b, 12)`. `diff(a, b)` is a - b, and `div(a, b)` is a / b |
   | Constant | `pi`, also as `{pi}` in the text. It can't be redefined |
   | Other notes | `[[note]].name` |
 
-- **Results:** a formula gets its result after `//`. A plain number gets none. Other text after the `//` of a formula is an error, so it is never overwritten.
+- **Results:** a formula gets its result on the line below, after `==>`. A plain number gets none. A result whose formula is gone is removed. Other text after `==>` is an error, so it is never overwritten.
+  - Version 0.9.1 wrote `//50` after the formula instead. These results are moved when the note is calculated.
 - **In the text**, `{name}` becomes `{name = value}`, and `{[[note]].name}` works the same way. Later, only the value changes. Code and math (`$...$` and `$$...$$`) are left alone.
 - **Values from other notes** are calculated from the formulas there, also through several notes. The old results are not used, and the other note is never changed. If it is open in a tab, its unsaved text counts.
-- **When:** with F9 or Ctrl+Shift+C, in the menu, and once when a note opens. If values change on opening, the note is marked as unsaved. Nothing is saved by itself. Notes without a `table` block or a value from another note are not touched.
+- **When:** with F9 or Ctrl+Shift+C, the button left of the theme button, or in the menu, and once when a note opens. If values change on opening, the note is marked as unsaved. Nothing is saved by itself. Notes without a `table` block or a value from another note are not touched.
 - One Calc is one undo step, and the cursor stays where it is.
 - **Errors:** with any error, nothing is written. All errors are listed with their line numbers. On opening, there is only a short notice.
 - An unknown `{name}` may be ordinary text, so it is only counted as a warning. An unknown `{name = 5}` is an error.
 - **Numbers** are calculated in full precision and shown with up to 3 decimals, such as 15.123, without zeros at the end. A value closer to zero than 0.0005 is shown as 0, but is still used in full in other formulas.
+
+**Suggestions** appear in a box while typing:
+- After `{` or in a formula: the variables of the note, and those of other notes that are open, with their link. In a formula, they start with the first letter.
+- After `[[`: open notes first, and then the rest of the vault.
+- After `[[note]].`: the variables of that note.
+- The up and down keys choose, Tab, Enter or a click accepts, and Esc closes the box. Missing brackets are added. If the name is already complete, Enter is a new line.
+- Up to 8 are shown. Typing more narrows them down.
 
 **Wikilinks:** `[[note]]`, `[[note|label]]` and `[[note#heading]]` are shown in the accent colour. Ctrl+click opens the note, or goes to its tab. The heading is ignored. A missing note is not created.
 
@@ -166,7 +177,13 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
 - If several notes elsewhere in the vault have the name, that is an error that lists them.
 - A note has to be saved before its links work.
 
-### 3.9 Remembered between runs
+### 3.9 File tree
+- Ctrl+E shows or hides the folders and notes (`.md` and `.txt`) on the left. The top is the vault of the active note, or else its folder. Hidden folders are left out.
+- It goes to the active note, which is in the accent colour. A click opens a note in a tab.
+- With the keyboard: the arrow keys move, open and close folders, Enter opens, and Esc goes back to the text.
+- Its edge can be dragged to resize it. It is hidden in zen mode, and always off at start.
+
+### 3.10 Remembered between runs
 Theme, font, text size, line length, wrapping, line numbers, motion, word goal, sound, and window position and size. Stored in `%APPDATA%\Tempo Write`.
 
 ## 4. Keyboard shortcuts
@@ -177,7 +194,8 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Ctrl+O | Open |
 | Ctrl+S / Ctrl+Shift+S | Save / Save as |
 | Ctrl+W | Close tab |
-| Ctrl+Tab / Ctrl+Shift+Tab | Next / previous tab |
+| Ctrl+Tab | Next tab, or the other pane in split view |
+| Ctrl+Shift+Tab | Previous tab |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
 | Ctrl+F or Ctrl+H | Find and replace |
 | Enter or F3 / Shift+Enter or Shift+F3 | Next / previous match |
@@ -191,7 +209,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Ctrl+click | Open the note a link leads to |
 | Alt+V | Split view side by side, on or off |
 | Alt+H | Split view stacked, on or off |
-| Ctrl+E | Go to the other pane |
+| Ctrl+E | File tree on or off |
 | Alt+Z | Line wrapping on or off |
 | Ctrl+L | Line numbers on or off |
 | Ctrl+scroll | Text size |
@@ -231,6 +249,7 @@ Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in
 | `src/main.rs` | Starts the app |
 | `src/app.rs` | Commands, saving, settings |
 | `src/app/view.rs` | Everything on screen |
+| `src/app/suggest.rs` | Suggestions while typing |
 | `src/app/tests.rs` | Interface tests |
 | `src/widgets.rs` | Buttons and other controls in the app's style |
 | `src/recovery.rs` | Recovery after a crash |
@@ -242,6 +261,7 @@ Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in
 | `src/calc.rs` | Calc: reading, calculating and writing results |
 | `src/calc/tests.rs` | Calc tests |
 | `src/links.rs` | Wikilinks and finding notes |
+| `src/tree.rs` | The contents of the file tree |
 | `src/scroll.rs` | Smooth scrolling |
 | `src/cursor.rs` | Gliding cursor |
 | `src/motion.rs` | Settings for scrolling and the cursor |

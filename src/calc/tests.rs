@@ -390,3 +390,62 @@ fn places_move_with_the_text() {
     let places = [0, 2, 3, 4, 6, 8, 9, 11].map(|at| moved(at, &edits));
     assert_eq!(places, [0, 2, 5, 6, 6, 6, 7, 9]);
 }
+
+/// `|` is the cursor.
+fn typing(text: &str) -> Option<Typing> {
+    let at = text.find('|').unwrap();
+    typing_at(&text.replacen('|', "", 1), at)
+}
+
+#[test]
+fn knows_what_is_being_typed() {
+    let variable = |link: Option<&str>| Wanted::Variable(link.map(str::to_owned));
+    for (text, wanted, typed, ending) in [
+        // In the text.
+        ("a {th|", variable(None), "th", "}"),
+        ("a {|", variable(None), "", "}"),
+        ("a {|}", variable(None), "", ""),
+        ("a {t|h = 5} b", variable(None), "th", ""),
+        ("a {[[my note]].t|", variable(Some("my note")), "t", "}"),
+        ("a {[[my no|", Wanted::Note, "my no", "]]."),
+        ("a [[my no|", Wanted::Note, "my no", "]]"),
+        ("a [[my no|]]", Wanted::Note, "my no", ""),
+        // In a table that has no end yet.
+        ("```table\na = 1\nb = 2 * a|", variable(None), "a", ""),
+        ("```table\nb = [[n]].|", variable(Some("n")), "", ""),
+        ("```table\nb = 2 + [[|\n```\n", Wanted::Note, "", "]]."),
+        (
+            "```table\nক্ষেত্র = sqrt(দৈর্ঘ্|\n```",
+            variable(None),
+            "দৈর্ঘ্",
+            "",
+        ),
+    ] {
+        let found = typing(text).unwrap_or_else(|| panic!("nothing in {text}"));
+        let text = text.replacen('|', "", 1);
+        let result = (found.wanted, &text[found.range], found.ending);
+        assert_eq!(result, (wanted, typed, ending), "{text}");
+    }
+    for text in [
+        "a word|",
+        "x = wor|",
+        "`{th|`",
+        "```rust\nlet a = b|\n```",
+        "$a {th|}$",
+        "```table\nna|",
+        "```table\na = 2 * |",
+        "```table\na = 2e|",
+        "```table\na = 2  # th|",
+        "```table\n# [[no|",
+        "```table\na = 2 * 3\n==> th|",
+    ] {
+        assert_eq!(typing(text), None, "{text}");
+    }
+    assert_eq!(typing_at("[[note|label]]", 9), None);
+}
+
+#[test]
+fn names_of_an_unfinished_table() {
+    let text = "```table\na = 1\nb = a *\n==> 5\n# c = 1\n```\nd = 1\n```table\ne = 2\na = 3\n";
+    assert_eq!(variable_names(text), ["a", "b", "e"]);
+}

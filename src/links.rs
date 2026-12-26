@@ -5,6 +5,7 @@ use std::{
     fmt, fs,
     ops::Range,
     path::{Component, Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 /// All links in a text, with their brackets. Goes through the text once, as this happens at
@@ -70,10 +71,14 @@ pub fn vault_of(folder: &Path) -> Option<&Path> {
 /// The notes of a vault by their file name in small letters.
 type Listing = HashMap<String, Vec<PathBuf>>;
 
+/// How old a list may be when suggestions first use it.
+const KEEP_LIST: Duration = Duration::from_secs(60);
+
 /// Finds notes, and remembers what is in each vault.
 #[derive(Default)]
 pub struct Finder {
     vaults: HashMap<PathBuf, Listing>,
+    listed_at: HashMap<PathBuf, Instant>,
     /// Vaults that were listed since the last `begin`.
     fresh: HashSet<PathBuf>,
 }
@@ -157,8 +162,104 @@ impl Finder {
 
     fn list(&mut self, vault: &Path) {
         if self.fresh.insert(vault.to_owned()) {
-            self.vaults.insert(vault.to_owned(), list(vault));
+            self.list_now(vault);
         }
+    }
+
+    fn list_now(&mut self, vault: &Path) {
+        self.vaults.insert(vault.to_owned(), list(vault));
+        self.listed_at.insert(vault.to_owned(), Instant::now());
+    }
+
+    /// The text for a link from one note to another, if it is possible.
+    pub fn link_to(&mut self, from: &Path, to: &Path) -> Option<String> {
+        let folder = from.parent()?;
+        let file = to.file_name()?.to_str()?;
+        let is_note = file.to_lowercase().ends_with(".md");
+        let name = &file[..file.len().checked_sub(3).filter(|_| is_note)?];
+        let is_plain = |name: &str| !name.contains(['[', ']', '#', '|']);
+        if to.parent() == Some(folder) {
+            return is_plain(name).then(|| name.to_owned());
+        }
+        let vault = vault_of(folder)?;
+        if !self.vaults.contains_key(vault) {
+            self.list_now(vault);
+        }
+        let namesakes = self.listed(vault, &file.to_lowercase());
+        let is_only = namesakes.iter().all(|path| path == to) && !folder.join(file).is_file();
+        let link = if is_only {
+            name.to_owned()
+        } else {
+            // With its folders. At the top of the vault, there are none to tell it apart.
+            let path = to.strip_prefix(vault).ok()?.to_str()?.replace('\\', "/");
+            let link = path[..path.len() - 3].to_owned();
+            link.contains('/').then_some(link)?
+        };
+        (to.starts_with(vault) && is_plain(&link)).then_some(link)
+    }
+
+    /// Notes whose name contains a text, with their folder. `open` are those that come first.
+    /// `renew` allows listing the vault again if the list is old.
+    pub fn search<'a>(
+        &mut self,
+        from: &Path,
+        typed: &str,
+        open: impl Iterator<Item = &'a Path>,
+        renew: bool,
+        limit: usize,
+    ) -> Vec<(String, String)> {
+        let Some(folder) = from.parent() else {
+            return Vec::new();
+        };
+        let typed = typed.trim_start().to_lowercase();
+        // The file name in small letters. With a "/", folders count too.
+        let rank = |path: &Path, root: &Path| {
+            let path = if typed.contains('/') {
+                path.strip_prefix(root).unwrap_or(path)
+            } else {
+                Path::new(path.file_name()?)
+            };
+            let name = path.to_str()?.to_lowercase().replace('\\', "/");
+            let name = name.strip_suffix(".md")?;
+            name.contains(&typed)
+                .then(|| (!name.starts_with(&typed), name.len(), name.to_owned()))
+        };
+        let vault = vault_of(folder);
+        let root = vault.unwrap_or(folder);
+        let mut found: Vec<PathBuf> = open
+            .filter(|path| rank(path, root).is_some())
+            .map(Path::to_owned)
+            .collect();
+        let mut others: Vec<_> = if let Some(vault) = vault {
+            let age = self.listed_at.get(vault).map(Instant::elapsed);
+            if age.is_none_or(|age| renew && age > KEEP_LIST) {
+                self.list_now(vault);
+            }
+            let all = self.vaults.get(vault).into_iter().flat_map(HashMap::values);
+            all.flatten()
+                .filter_map(|path| Some((rank(path, root)?, path.clone())))
+                .collect()
+        } else {
+            let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+            entries
+                .filter_map(|entry| Some((rank(&entry.path(), root)?, entry.path())))
+                .collect()
+        };
+        others.sort();
+        // Some may not be possible to link to.
+        found.extend(others.into_iter().map(|(_, path)| path).take(4 * limit));
+        let mut links: Vec<(String, String)> = Vec::new();
+        for path in found.iter().filter(|path| *path != from) {
+            if links.len() < limit
+                && let Some(link) = self.link_to(from, path)
+                && !links.iter().any(|(known, _)| *known == link)
+            {
+                let folder = path.parent().and_then(|f| f.strip_prefix(root).ok());
+                let folder = folder.map(|f| f.display().to_string());
+                links.push((link, folder.unwrap_or_default()));
+            }
+        }
+        links
     }
 }
 
@@ -314,6 +415,42 @@ mod tests {
         fs::rename(dir.join("b/old.md"), dir.join("old.md")).unwrap();
         finder.begin();
         assert_eq!(finder.find(Some(&from), "old"), Ok(dir.join("old.md")));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn suggests_links_that_lead_to_the_note() {
+        let files = [
+            ".obsidian/x",
+            "a/from.md",
+            "a/plate.md",
+            "b/plate.md",
+            "b/old plate.md",
+            "b/motor.md",
+            "b/bad[1].md",
+            "top.md",
+        ];
+        let dir = vault("suggest", &files);
+        let from = dir.join("a").join("from.md");
+        let open = dir.join("b").join("old plate.md");
+        let mut finder = Finder::default();
+        let mut search = |typed: &str| -> Vec<String> {
+            let open = [open.as_path()].into_iter();
+            let found = finder.search(&from, typed, open, true, 8);
+            // Each leads to one note.
+            for (link, _) in &found {
+                assert!(finder.find(Some(&from), link).is_ok(), "{link}");
+            }
+            found.into_iter().map(|(link, _)| link).collect()
+        };
+        // The open one first, and then those that start with it.
+        assert_eq!(search("PLA"), ["old plate", "plate", "b/plate"]);
+        assert_eq!(search("b/m"), ["motor"]);
+        assert_eq!(
+            search(""),
+            ["old plate", "top", "motor", "plate", "b/plate"]
+        );
+        assert!(search("nothing").is_empty());
         fs::remove_dir_all(dir).unwrap();
     }
 

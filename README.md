@@ -60,8 +60,10 @@ becomes this, if `thickness` is 6 in `motor-plate.md`:
 ```table
 # plate
 var = 10
-var2 = var * 5    //50
-thk = [[motor-plate]].thickness    //6
+var2 = var * 5
+==> 50
+thk = [[motor-plate]].thickness
+==> 6
 ```
 
 We need {var2 = 50} hours. The plate is {thk = 6} mm.
@@ -69,7 +71,7 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm.
 
 ![A bracket note on the left calculates with values from a motor note on the right](docs/calc-linked-notes.png)
 
-Notes are also calculated when they open. Ctrl+click on a `[[link]]` opens that note. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
+Notes are also calculated when they open. While you type, a box suggests variables and links. Ctrl+click on a `[[link]]` opens that note, and Ctrl+E shows the files around it. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
 
 ## More features
 
@@ -102,7 +104,8 @@ It needs 64-bit Windows 10 or 11, and has been tested on Windows 11.
 | F9 or Ctrl+Shift+C | Calculate the note |
 | Ctrl+click | Open a linked note |
 | Alt+V / Alt+H | Split view side by side / stacked |
-| Ctrl+E | Go to the other pane |
+| Ctrl+Tab | Go to the other pane, or the next tab |
+| Ctrl+E | File tree |
 | F12 or Ctrl+Shift+Z | Zen mode |
 | F11 | Full screen |
 | Ctrl+F | Find and replace |

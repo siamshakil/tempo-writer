@@ -6,6 +6,8 @@ mod view;
 mod tests;
 
 use std::{
+    borrow::Cow,
+    collections::HashMap,
     ops::RangeInclusive,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -20,9 +22,11 @@ use eframe::egui::{
 };
 
 use crate::{
+    calc,
     cursor::Cursor,
-    document::{Document, count_words, same_file},
+    document::{Document, read_text, same_file},
     fonts::{self, SystemFonts},
+    links::{self, Finder, LinkError},
     motion::Motion,
     recovery::{LeftBehind, Recovery},
     scroll::Glide,
@@ -71,6 +75,8 @@ enum Command {
     ResetTimer,
     StartPomodoro,
     LogTime,
+    /// Calculates the active document.
+    Calc,
     /// Edits the active tab's name.
     Rename,
     ToggleFullscreen,
@@ -90,7 +96,7 @@ enum Command {
 }
 
 /// Checked in order, so shortcuts with Shift must come before those without.
-const SHORTCUTS: [(Modifiers, Key, Command); 22] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 24] = [
     (CTRL_SHIFT, Key::S, Command::SaveAs),
     (Modifiers::COMMAND, Key::S, Command::Save),
     (Modifiers::COMMAND, Key::N, Command::New),
@@ -105,6 +111,8 @@ const SHORTCUTS: [(Modifiers, Key, Command); 22] = [
     // On some laptops, F12 does something else unless Fn is held.
     (CTRL_SHIFT, Key::Z, Command::ToggleZen),
     (Modifiers::COMMAND, Key::P, Command::LogTime),
+    (Modifiers::NONE, Key::F9, Command::Calc),
+    (CTRL_SHIFT, Key::C, Command::Calc),
     (
         Modifiers::ALT,
         Key::H,
@@ -216,6 +224,9 @@ pub struct App {
     /// Words added minus words deleted while the timer ran.
     written: i64,
     logged: Vec<Logged>,
+    finder: Finder,
+    /// Documents that were opened and not calculated yet.
+    uncalculated: Vec<u64>,
     /// Words to write, or 0 for no goal.
     goal: usize,
 
@@ -239,7 +250,7 @@ pub struct App {
     /// Only the text: the bars are hidden until the mouse reaches their edge.
     zen: bool,
     /// A short message on top of the text, and when it appeared.
-    notice: Option<(&'static str, Instant)>,
+    notice: Option<(Cow<'static, str>, Instant)>,
     appearance_open: bool,
     motion: Motion,
     motion_open: bool,
@@ -292,6 +303,8 @@ impl App {
             pomodoro_doc: 0,
             written: 0,
             logged: Vec::new(),
+            finder: Finder::default(),
+            uncalculated: Vec::new(),
             goal: stored(key::GOAL)
                 .and_then(|s| s.parse().ok())
                 .map_or(0, |goal: usize| goal.min(MAX_GOAL)),
@@ -370,6 +383,7 @@ impl App {
             if doc.path.is_none() {
                 self.next_untitled += 1;
             }
+            self.uncalculated.push(id);
             self.add(doc);
             count += 1;
         }
@@ -473,9 +487,7 @@ impl App {
 
     /// The tab that has this file open.
     fn tab_of(&self, path: &Path) -> Option<usize> {
-        self.docs
-            .iter()
-            .position(|d| d.path.as_deref().is_some_and(|p| same_file(p, path)))
+        tab_with(&self.docs, path)
     }
 
     fn open_path(&mut self, path: &Path) {
@@ -486,7 +498,10 @@ impl App {
         }
         let id = self.take_id();
         match Document::open(id, &path) {
-            Ok(doc) => self.add(doc),
+            Ok(doc) => {
+                self.uncalculated.push(id);
+                self.add(doc);
+            }
             Err(e) => {
                 self.dialog = Some(Dialog::Error(format!(
                     "Could not open {}:\n{e}",
@@ -658,6 +673,7 @@ impl App {
                 self.focus_editor = true;
             }
             Command::LogTime => self.log_time(ctx, now),
+            Command::Calc => self.calculate_active(ctx, now),
             Command::Rename => {
                 let doc = &self.docs[self.active];
                 self.rename = Some(Rename {
@@ -672,7 +688,9 @@ impl App {
             }
             Command::ToggleZen => {
                 self.zen = !self.zen;
-                self.notice = self.zen.then_some(("Press F12 or Esc to leave", now));
+                self.notice = self
+                    .zen
+                    .then_some(("Press F12 or Esc to leave".into(), now));
                 self.focus_editor = true;
             }
             Command::ToggleLineNumbers => self.line_numbers = !self.line_numbers,
@@ -778,6 +796,98 @@ impl App {
         self.focus_editor = true;
     }
 
+    /// Calculates a document and writes the results into it. Returns the number of new values
+    /// and of warnings, or all errors, in which case nothing is written.
+    fn calculate(
+        &mut self,
+        ctx: &egui::Context,
+        index: usize,
+    ) -> Result<(usize, usize), Vec<String>> {
+        let doc = &self.docs[index];
+        if !calc::is_needed(&doc.text) {
+            return Ok((0, 0));
+        }
+        // The same note always gets the same key, however it is linked to.
+        let key_of = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
+        let key = match &doc.path {
+            Some(path) => key_of(path),
+            None => PathBuf::from(doc.name()),
+        };
+        let mut paths = HashMap::from([(key.clone(), doc.path.clone())]);
+        let (docs, finder) = (&self.docs, &mut self.finder);
+        let mut fetch = |from: &Path, link: &str| {
+            let from = paths.get(from).and_then(Option::as_deref);
+            let path = finder.find(from, link).map_err(|e| e.to_string())?;
+            let text = match tab_with(docs, &path) {
+                Some(tab) => docs[tab].text.clone(),
+                None => read_text(&path)
+                    .map_err(|e| format!("could not read note \"{}\": {e}", links::target(link)))?,
+            };
+            let key = key_of(&path);
+            paths.insert(key.clone(), Some(path));
+            Ok((key, text))
+        };
+        let outcome = calc::calculate(&key, &doc.text, &mut fetch)?;
+        let edits = &outcome.edits;
+        if !edits.is_empty() {
+            let doc = &mut self.docs[index];
+            // It may not have been on screen yet.
+            prepare_editor(ctx, editor_id(doc));
+            edit(ctx, doc, |doc, mut cursor| {
+                let text = calc::apply(&doc.text, edits);
+                for end in [&mut cursor.primary, &mut cursor.secondary] {
+                    let at = calc::moved(byte_offset(&doc.text, *end), edits);
+                    end.index = cursor_at(&text, at).index;
+                }
+                doc.text = text;
+                cursor
+            });
+        }
+        Ok((edits.len(), outcome.warnings))
+    }
+
+    fn calculate_active(&mut self, ctx: &egui::Context, now: Instant) {
+        self.finder.begin();
+        match self.calculate(ctx, self.active) {
+            Ok((values, warnings)) => {
+                let mut notice = match values {
+                    0 => "Calc: up to date".to_owned(),
+                    _ => format!("Calc: {} updated", counted(values, "value")),
+                };
+                if warnings > 0 {
+                    notice += &format!(", {}", counted(warnings, "warning"));
+                }
+                self.notice = Some((notice.into(), now));
+            }
+            Err(errors) => self.dialog = Some(Dialog::Error(errors.join("\n"))),
+        }
+    }
+
+    /// Calculates the documents that were just opened. This has to wait until there is a
+    /// context, which there isn't yet when the app starts.
+    fn calculate_opened(&mut self, ctx: &egui::Context, now: Instant) {
+        if self.uncalculated.is_empty() {
+            return;
+        }
+        self.finder.begin();
+        for id in std::mem::take(&mut self.uncalculated) {
+            let Some(index) = self.docs.iter().position(|d| d.id == id) else {
+                continue;
+            };
+            if let Err(errors) = self.calculate(ctx, index) {
+                let errors = counted(errors.len(), "error");
+                let notice = if index == self.active {
+                    format!("Calc: {errors}. Press F9 for details.")
+                } else {
+                    // F9 works on the active document.
+                    let name = self.docs[index].name();
+                    format!("Calc: {errors} in {name}. Press F9 there for details.")
+                };
+                self.notice = Some((notice.into(), now));
+            }
+        }
+    }
+
     /// Marks a finished pomodoro in the document it was started in.
     fn add_tomato(&mut self, ctx: &egui::Context) {
         let doc = self.docs.iter().position(|d| d.id == self.pomodoro_doc);
@@ -801,7 +911,8 @@ impl App {
 
     fn selected_words(&self, ctx: &egui::Context) -> usize {
         self.selection(ctx)
-            .map_or(0, |range| count_words(&self.docs[self.active].text[range]))
+            .filter(|range| !range.is_empty())
+            .map_or(0, |range| self.docs[self.active].words_in(range))
     }
 
     /// Words per minute since the timer started, once there is something to measure.
@@ -928,6 +1039,7 @@ impl App {
             self.theme.apply(ctx);
             self.applied_theme = Some(self.theme);
         }
+        self.calculate_opened(ctx, now);
         if self.timer.tick(now) {
             ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(
                 egui::UserAttentionType::Critical,
@@ -937,7 +1049,7 @@ impl App {
             }
             if self.zen {
                 // The timer is hidden.
-                self.notice = Some(("Time's up!", now));
+                self.notice = Some(("Time's up!".into(), now));
             }
             if self.sound {
                 sys::beep();
@@ -1026,6 +1138,16 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         self.show(ui, Instant::now(), Some(frame));
     }
+}
+
+fn tab_with(docs: &[Document], path: &Path) -> Option<usize> {
+    docs.iter()
+        .position(|d| d.path.as_deref().is_some_and(|p| same_file(p, path)))
+}
+
+/// "1 error" or "2 errors".
+fn counted(count: usize, name: &str) -> String {
+    format!("{count} {name}{}", if count == 1 { "" } else { "s" })
 }
 
 /// Changes a document from outside the editor, as an undo step of its own.

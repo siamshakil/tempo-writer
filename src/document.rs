@@ -3,10 +3,11 @@
 use std::{
     fs::{self, File},
     io::{self, Write as _},
+    ops::Range,
     path::{Path, PathBuf},
 };
 
-use crate::{recovery::Unsaved, sys};
+use crate::{calc, recovery::Unsaved, sys};
 
 const BOM: &str = "\u{feff}";
 
@@ -51,19 +52,11 @@ impl Document {
     pub fn open(id: u64, path: &Path) -> io::Result<Self> {
         let bytes = fs::read(path)?;
         let disk = Some(fingerprint(&bytes));
-        let raw = String::from_utf8(bytes).map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidData, "this is not a UTF-8 text file")
-        })?;
-        let (bom, body) = match raw.strip_prefix(BOM) {
-            Some(rest) => (true, rest),
-            None => (false, raw.as_str()),
-        };
-        let crlf = body.contains("\r\n") || (cfg!(windows) && !body.contains('\n'));
-        let text = body.replace("\r\n", "\n");
+        let Decoded { text, crlf, bom } = decode(bytes)?;
         Ok(Self {
             id,
             path: Some(path.to_owned()),
-            words: count_words(&text),
+            words: count_part(&text, 0..text.len()),
             saved_text: text.clone(),
             text,
             untitled_name: String::new(),
@@ -138,7 +131,7 @@ impl Document {
     /// Call after `text` changes.
     pub fn text_changed(&mut self) {
         self.revision += 1;
-        self.words = count_words(&self.text);
+        self.words = count_part(&self.text, 0..self.text.len());
         self.dirty = self.text != self.saved_text;
     }
 
@@ -211,10 +204,41 @@ impl Document {
         self.words
     }
 
+    /// Words in a part of the text, such as the selection.
+    pub fn words_in(&self, part: Range<usize>) -> usize {
+        count_part(&self.text, part)
+    }
+
     /// A new tab nobody has typed in or named.
     pub fn is_pristine(&self) -> bool {
         self.path.is_none() && self.text.is_empty() && !self.named
     }
+}
+
+struct Decoded {
+    /// With `\n` at the end of each line.
+    text: String,
+    crlf: bool,
+    bom: bool,
+}
+
+fn decode(bytes: Vec<u8>) -> io::Result<Decoded> {
+    let raw = String::from_utf8(bytes)
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "this is not a UTF-8 text file"))?;
+    let (bom, body) = match raw.strip_prefix(BOM) {
+        Some(rest) => (true, rest),
+        None => (false, raw.as_str()),
+    };
+    Ok(Decoded {
+        text: body.replace("\r\n", "\n"),
+        crlf: body.contains("\r\n") || (cfg!(windows) && !body.contains('\n')),
+        bom,
+    })
+}
+
+/// The text of a file, as it would be in a tab.
+pub fn read_text(path: &Path) -> io::Result<String> {
+    Ok(decode(fs::read(path)?)?.text)
 }
 
 /// A name that Windows accepts, with the ending of the old one if it has none.
@@ -319,9 +343,14 @@ fn write_safely(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Leaves out `table` blocks, and counts each `{name = value}` as one word.
+fn count_part(text: &str, part: Range<usize>) -> usize {
+    count_words(&calc::for_counting(text, part))
+}
+
 /// Words are separated by whitespace. Standalone punctuation such as `-` and logged times
 /// such as `[00:12:34] +1m 30s` and `[9:41 PM]` are not words.
-pub fn count_words(text: &str) -> usize {
+fn count_words(text: &str) -> usize {
     let mut count = 0;
     let mut words = text.split_whitespace().peekable();
     while let Some(word) = words.next() {
@@ -380,6 +409,21 @@ mod tests {
         assert_eq!(count_words("one\n[00:12:34]\n[1] 10:30"), 3);
         assert_eq!(count_words("a\n[00:00:30] +30s\n[00:02:00] +1m 30s\nb"), 2);
         assert_eq!(count_words("a\n[9:41 PM]\nb [10:30 or +30s 5m"), 6);
+    }
+
+    #[test]
+    fn tables_are_not_words_and_values_are_one() {
+        let text =
+            "one {x = 2.5} two\n```table\nx = 5 / 2    //2.5\n```\n({[[my note]].y = 3}) {z}";
+        let count = |part: &str| {
+            let start = text.find(part).unwrap();
+            count_part(text, start..start + part.len())
+        };
+        assert_eq!(count(text), 5);
+        assert_eq!(count("one {x = 2.5}"), 2);
+        assert_eq!(count("x = 5 / 2"), 0);
+        assert_eq!(count("two\n```table\nx"), 1);
+        assert_eq!(count("= 2.5} two"), 2);
     }
 
     #[test]

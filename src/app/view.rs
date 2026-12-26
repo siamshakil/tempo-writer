@@ -109,6 +109,9 @@ impl App {
         for command in commands {
             self.run(command, ui.ctx(), now, frame);
         }
+        if !self.uncalculated.is_empty() {
+            ui.ctx().request_repaint(); // They are calculated before the next one.
+        }
         if let Some(dialog) = self.dialog.clone()
             && let Some(answer) = self.show_dialog(ui.ctx(), p, &dialog)
         {
@@ -184,17 +187,17 @@ impl App {
     fn show_notice(&mut self, ui: &Ui, p: &Palette, now: Instant) {
         const SHOW_FOR: f32 = 3.5;
         const FADE: f32 = 0.5;
-        let Some((text, since)) = self.notice else {
+        let Some((text, since)) = &self.notice else {
             return;
         };
-        let left = SHOW_FOR - now.saturating_duration_since(since).as_secs_f32();
+        let left = SHOW_FOR - now.saturating_duration_since(*since).as_secs_f32();
         if left <= 0.0 {
             self.notice = None;
             return;
         }
         let strength = (left / FADE).min(1.0);
         let font = fonts::semibold(ui.ctx(), 15.0);
-        let text = ui.painter().layout_no_wrap(text.to_owned(), font, p.text);
+        let text = ui.painter().layout_no_wrap(text.to_string(), font, p.text);
         let center = ui.max_rect().center_top() + vec2(0.0, 72.0);
         let back = Rect::from_center_size(center, text.size() + vec2(36.0, 20.0));
         let painter = ui.painter();
@@ -1027,6 +1030,9 @@ impl App {
         if menu_item(ui, p, icon::SEARCH, "Find and replace", "Ctrl+F").clicked() {
             commands.push(Command::OpenSearch);
         }
+        if menu_item(ui, p, icon::CALC, "Calculate", "F9 or Ctrl+Shift+C").clicked() {
+            commands.push(Command::Calc);
+        }
         for (symbol, label, shortcut, direction) in [
             (
                 icon::SIDE_BY_SIDE,
@@ -1353,7 +1359,10 @@ impl App {
                 ui.set_width(380.0);
                 let font = fonts::semibold(ui.ctx(), 18.0);
                 ui.label(RichText::new(title).font(font));
-                ui.label(RichText::new(message).color(p.muted));
+                // Calc can have many errors, and the buttons have to stay on screen.
+                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                    ui.label(RichText::new(message).color(p.muted));
+                });
                 ui.add_space(10.0);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     for (i, (text, value)) in buttons.into_iter().enumerate() {

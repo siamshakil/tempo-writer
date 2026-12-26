@@ -111,15 +111,20 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
         };
         for reference in references(text, &range) {
             let source = &reference.source;
-            let known = calc.notes[0].names.contains_key(&source.name);
+            // The constant works in the text too. No variable can have its name.
+            let is_pi = source.link.is_none() && source.name == "pi";
+            let known = is_pi || calc.notes[0].names.contains_key(&source.name);
             if source.link.is_none() && reference.value.is_none() && !known {
                 warnings += 1;
                 continue;
             }
             let line = line_at(text, reference.range.start);
-            let value = calc
-                .look_up(0, source, line)
-                .and_then(|id| calc.evaluate(id));
+            let value = if is_pi {
+                Some(PI)
+            } else {
+                calc.look_up(0, source, line)
+                    .and_then(|id| calc.evaluate(id))
+            };
             let Some(value) = value.map(format_number) else {
                 continue;
             };
@@ -203,14 +208,14 @@ pub fn for_counting(text: &str, part: Range<usize>) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Six significant digits, but all of those before the point.
+/// Three significant digits, but all of those before the point.
 pub fn format_number(value: f64) -> String {
     let rounded = if value.fract() == 0.0 {
         value
-    } else if value.abs() >= 1e6 {
+    } else if value.abs() >= 1e3 {
         value.round()
     } else {
-        format!("{value:.5e}").parse().unwrap_or(value)
+        format!("{value:.2e}").parse().unwrap_or(value)
     };
     // Adding zero turns -0 into 0.
     format!("{}", rounded + 0.0)

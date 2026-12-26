@@ -88,7 +88,12 @@ impl Finder {
             format!("{name}.md")
         };
         // Links stay in the vault: no "C:", ".." or "/" at the start.
-        let parts: Vec<_> = file.split(['/', '\\']).collect();
+        let mut parts: Vec<_> = file.split(['/', '\\']).collect();
+        // "./" is the folder of the note with the link.
+        let is_near = parts.len() > 1 && parts[0] == ".";
+        if is_near {
+            parts.remove(0);
+        }
         let is_plain = |part: &&str| {
             let mut components = Path::new(part).components();
             matches!(
@@ -102,8 +107,9 @@ impl Finder {
         let vault = folder
             .ancestors()
             .find(|folder| folder.join(".obsidian").is_dir());
-        if parts.len() > 1 {
-            let mut path = vault.unwrap_or(folder).to_owned();
+        if is_near || parts.len() > 1 {
+            let root = vault.filter(|_| !is_near).unwrap_or(folder);
+            let mut path = root.to_owned();
             path.extend(parts);
             return if path.is_file() {
                 Ok(path)
@@ -238,6 +244,8 @@ mod tests {
             "main.md",
             "one/from.md",
             "one/near.md",
+            "one/shared/near.md",
+            "shared/near.md",
             "two/near.md",
             "two/Far v1.2.md",
             "two/twice.md",
@@ -256,6 +264,10 @@ mod tests {
         assert_eq!(find("near"), path(["one", "near.md"]));
         assert_eq!(find("[[far V1.2|label]]"), path(["two", "Far v1.2.md"]));
         assert_eq!(find("two/near#x"), path(["two", "near.md"]));
+        // From the vault folder, and from the note's own folder.
+        assert_eq!(find("shared/near"), path(["shared", "near.md"]));
+        assert_eq!(find("./shared/near"), path(["one/shared", "near.md"]));
+        assert_eq!(find("./near"), path(["one", "near.md"]));
         assert_eq!(find("main.md"), Ok(dir.join("main.md")));
         for missing in [
             "hidden",
@@ -264,6 +276,8 @@ mod tests {
             "../main",
             "two/../main",
             "/main",
+            "./main",
+            "./../main",
             "C:main",
             "",
         ] {

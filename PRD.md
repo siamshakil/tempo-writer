@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Version | 0.9.0 |
-| Date | 2026-12-22 |
+| Version | 0.9.1 |
+| Date | 2026-12-26 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
 | Internet | Not required |
@@ -144,9 +144,9 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
   | Item | Detail |
   |---|---|
   | Operators | `+ - * / ^` and brackets. `2^3^2` is 512, and `-2^2` is -4 |
-  | Percent | After a value: `5%` is 0.05, so `10 + 5%` is 10.05 |
+  | Percent | After a value: `5%` is 0.05, so `10 + 5%` is 10.05, not 10.5 |
   | Functions | `sqrt abs min max round floor ceil sin cos tan rad`. Angles are in radians: `sin(rad(30))` |
-  | Constant | `pi` |
+  | Constant | `pi`, also as `{pi}` in the text. It can't be redefined |
   | Other notes | `[[note]].name` |
 
 - **Results:** a formula gets its result after `//`. A plain number gets none. Other text after the `//` of a formula is an error, so it is never overwritten.
@@ -156,13 +156,13 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
 - One Calc is one undo step, and the cursor stays where it is.
 - **Errors:** with any error, nothing is written. All errors are listed with their line numbers. On opening, there is only a short notice.
 - An unknown `{name}` may be ordinary text, so it is only counted as a warning. An unknown `{name = 5}` is an error.
-- **Numbers** are calculated in full precision and shown with 6 significant digits, but never without digits before the point. Whole numbers are shown in full.
+- **Numbers** are calculated in full precision and shown with 3 significant digits, but never without digits before the point: 0.333, 12.3 and 1235. Whole numbers are shown in full.
 
 **Wikilinks:** `[[note]]`, `[[note|label]]` and `[[note#heading]]` are shown in the accent colour. Ctrl+click opens the note, or goes to its tab. The heading is ignored. A missing note is not created.
 
 **Finding notes**, for both:
 - `[[name]]` is `name.md` in the note's own folder, or else anywhere in the vault. The vault is the nearest folder above with a `.obsidian` folder in it. Without one, only the note's own folder is searched.
-- `[[folder/name]]` is a path from the vault folder.
+- `[[folder/name]]` is a path from the vault folder, and `[[./folder/name]]` one from the note's own folder.
 - If several notes elsewhere in the vault have the name, that is an error that lists them.
 - A note has to be saved before its links work.
 

@@ -76,7 +76,7 @@ impl App {
                 .frame(Frame::NONE)
                 .exact_size(title_bar::HEIGHT)
                 .show_separator_line(false)
-                .show(ui, |ui| self.title_bar(ui));
+                .show(ui, |ui| self.title_bar(ui, &mut commands));
         }
         if self.search_open {
             Panel::top("search")
@@ -94,6 +94,19 @@ impl App {
                 .frame(bottom_frame(p))
                 .show_separator_line(false)
                 .show(ui, |ui| self.bottom_bar(ui, p, now, &mut commands));
+        }
+        if self.tree_open && !self.zen {
+            Panel::left("tree")
+                .frame(card(p).outer_margin(Margin {
+                    left: EDGE,
+                    right: 0,
+                    top: 4,
+                    bottom: 4,
+                }))
+                .default_size(230.0)
+                .size_range(160.0..=420.0)
+                .show_separator_line(false)
+                .show(ui, |ui| self.file_tree(ui, p));
         }
         CentralPanel::no_frame().show(ui, |ui| self.panes(ui, p));
         if self.zen {
@@ -123,9 +136,142 @@ impl App {
         }
     }
 
-    fn title_bar(&mut self, ui: &mut Ui) {
-        if title_bar::show(ui, &self.title, self.theme.name()) {
-            self.theme = self.theme.next();
+    fn title_bar(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
+        match title_bar::show(ui, &self.title, self.theme.name()) {
+            Some(title_bar::Clicked::Theme) => self.theme = self.theme.next(),
+            Some(title_bar::Clicked::Calc) => commands.push(Command::Calc),
+            None => {}
+        }
+    }
+
+    /// The folders and notes around the active one. The arrow keys, Enter and Esc work too.
+    fn file_tree(&mut self, ui: &mut Ui, p: &Palette) {
+        const ROW: f32 = 26.0;
+        const INDENT: f32 = 14.0;
+        let active = self.docs[self.active].path.clone();
+        let moved = self.tree.go_to(active.as_deref());
+        if ui.input(|i| i.events.contains(&egui::Event::WindowFocused(true))) {
+            self.tree.refresh(); // Another program may have changed something.
+        }
+
+        let id = Id::unique("file tree");
+        let back = ui.interact(ui.max_rect(), id, Sense::click());
+        back.widget_info(|| WidgetInfo::labeled(Role::Tree, true, "File tree"));
+        if std::mem::take(&mut self.focus_tree) {
+            back.request_focus();
+        }
+        let mut scroll = moved;
+        let mut chosen = None;
+        let had_focus = Id::unique("file tree had focus");
+        if back.has_focus() {
+            let filter = egui::EventFilter {
+                horizontal_arrows: true,
+                vertical_arrows: true,
+                escape: true,
+                ..Default::default()
+            };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+            let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            self.tree.rows();
+            for (key, down) in [(Key::ArrowUp, false), (Key::ArrowDown, true)] {
+                if pressed(key) {
+                    self.tree.select_next(down);
+                    scroll = true;
+                }
+            }
+            if pressed(Key::ArrowRight) {
+                self.tree.expand();
+            }
+            if pressed(Key::ArrowLeft) {
+                self.tree.collapse();
+                scroll = true;
+            }
+            if pressed(Key::Enter) {
+                chosen = self.tree.selected.clone();
+            }
+            if pressed(Key::Escape) {
+                self.focus_editor = true;
+            }
+        } else if ui.data(|d| d.get_temp(had_focus).unwrap_or(false))
+            && ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            // In the first moment, the library itself reacts to Esc.
+            self.focus_editor = true;
+        }
+        let has_focus = back.has_focus();
+        ui.data_mut(|d| d.insert_temp(had_focus, has_focus));
+
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let Some(name) = self.tree.root_name() else {
+            let hint = "Open or save a note to see the files around it.";
+            ui.label(RichText::new(hint).color(p.muted));
+            return;
+        };
+        let font = fonts::semibold(ui.ctx(), 13.0);
+        ui.add(Label::new(RichText::new(name).font(font).color(p.muted)).truncate());
+        ui.add_space(4.0);
+        let count = self.tree.rows().len();
+        let mut area = ScrollArea::vertical().auto_shrink(false);
+        if scroll && let Some((index, _)) = self.tree.selected_row() {
+            // Only as far as needed, unless it is another note.
+            let top = index as f32 * ROW;
+            let height = ui.available_height();
+            let offset_id = Id::unique("file tree offset");
+            let offset: f32 = ui.data(|d| d.get_temp(offset_id).unwrap_or(0.0));
+            let offset = if moved && !(offset..offset + height - ROW).contains(&top) {
+                (top - height / 2.0).max(0.0)
+            } else {
+                offset.min(top).max(top + ROW - height).max(0.0)
+            };
+            area = area.vertical_scroll_offset(offset);
+        }
+        let selected = self.tree.selected.clone();
+        let output = area.show_rows(ui, ROW, count, |ui, range| {
+            for row in &self.tree.rows()[range] {
+                let size = vec2(ui.available_width(), ROW);
+                let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                response.widget_info(|| WidgetInfo::labeled(Role::TreeItem, true, &row.name));
+                let is_active = active.as_ref() == Some(&row.path);
+                let is_selected = selected.as_ref() == Some(&row.path) && back.has_focus();
+                if is_selected || response.hovered() {
+                    ui.painter().rect_filled(rect, 6.0, p.hover);
+                }
+                if is_selected {
+                    let ring = Stroke::new(1.0, p.accent);
+                    ui.painter()
+                        .rect_stroke(rect.shrink(0.5), 6.0, ring, StrokeKind::Inside);
+                }
+                let left = rect.left() + 6.0 + row.depth as f32 * INDENT;
+                let painter = ui.painter().with_clip_rect(rect.shrink2(vec2(4.0, 0.0)));
+                if let Some(open) = row.open {
+                    let symbol = if open { icon::DOWN } else { icon::RIGHT };
+                    if let Some(font) = fonts::icons(ui.ctx(), 9.0) {
+                        let at = egui::pos2(left + 5.0, rect.center().y);
+                        painter.text(at, Align2::CENTER_CENTER, symbol, font, p.muted);
+                    }
+                }
+                let color = if is_active { p.accent } else { p.text };
+                let at = egui::pos2(left + 16.0, rect.center().y);
+                let font = FontId::proportional(13.5);
+                painter.text(at, Align2::LEFT_CENTER, &row.name, font, color);
+                if response.clicked() {
+                    chosen = Some(row.path.clone());
+                }
+            }
+        });
+        let offset = output.state.clamped_offset().y;
+        ui.data_mut(|d| d.insert_temp(Id::unique("file tree offset"), offset));
+
+        if let Some(path) = chosen {
+            self.tree.selected = Some(path.clone());
+            let open = self.tree.selected_row().and_then(|(_, row)| row.open);
+            match open {
+                Some(open) => {
+                    self.tree.set_open(&path, !open);
+                    self.focus_tree = true;
+                }
+                None => self.open_path(&path),
+            }
         }
     }
 
@@ -168,7 +314,7 @@ impl App {
             let bar = bar.translate(vec2(0.0, (part - 1.0) * title_bar::HEIGHT));
             ui.painter().rect_filled(bar, 0.0, p.popup);
             ui.scope_builder(egui::UiBuilder::new().max_rect(bar), |ui| {
-                self.title_bar(ui);
+                self.title_bar(ui, commands);
             });
         }
 
@@ -1049,6 +1195,9 @@ impl App {
         }
         if menu_item(ui, p, icon::CALC, "Calculate", "F9 or Ctrl+Shift+C").clicked() {
             commands.push(Command::Calc);
+        }
+        if menu_item(ui, p, icon::FOLDER, "File tree", "Ctrl+E").clicked() {
+            commands.push(Command::ToggleTree);
         }
         for (symbol, label, shortcut, direction) in [
             (

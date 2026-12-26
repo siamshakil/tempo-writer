@@ -890,7 +890,7 @@ fn split_view_writes_in_the_pane_that_was_clicked() {
     click_at(&mut h, right.center());
     type_text(&mut h, "one two three");
     h.get_by_label("Words: 3");
-    press(&mut h, Modifiers::COMMAND, Key::E);
+    press(&mut h, Modifiers::COMMAND, Key::Tab);
     type_text(&mut h, "s");
     h.get_by_label("Words: 2");
     let texts: Vec<_> = h.state().docs.iter().map(|d| d.text.clone()).collect();
@@ -939,7 +939,7 @@ fn search_in_split_view_follows_the_active_pane() {
     let mut h = harness();
     type_text(&mut h, "cat cat");
     press(&mut h, Modifiers::ALT, Key::V);
-    press(&mut h, Modifiers::COMMAND, Key::E);
+    press(&mut h, Modifiers::COMMAND, Key::Tab);
     type_text(&mut h, "cat");
     press(&mut h, Modifiers::COMMAND, Key::F);
     type_text(&mut h, "cat");
@@ -974,7 +974,7 @@ fn tabs_and_split_view_never_show_a_document_twice() {
     press(&mut h, Modifiers::COMMAND, Key::Tab);
     assert_eq!((shown(&h), h.state().active), ((1, 2), 1));
     // One that is not on screen: replaces the active one.
-    press(&mut h, Modifiers::COMMAND, Key::Tab);
+    click(&mut h, "doc 03.md");
     assert_eq!((shown(&h), h.state().active), ((1, 3), 2));
     // Closing the active one, and then the other one.
     press(&mut h, Modifiers::COMMAND, Key::W);
@@ -1026,7 +1026,7 @@ fn panes_scroll_on_their_own_and_keep_their_place() {
     assert_eq!(text_box(&h, 1).top(), start.1.top());
     // Scrolling doesn't change the active pane, but Ctrl+E does. It scrolls nothing.
     assert_eq!(h.state().active, 1);
-    press(&mut h, Modifiers::COMMAND, Key::E);
+    press(&mut h, Modifiers::COMMAND, Key::Tab);
     h.run_steps(20);
     assert_eq!(h.state().active, 0);
     assert_eq!(start.0.top() - text_box(&h, 0).top(), moved);
@@ -1481,4 +1481,75 @@ fn links_are_coloured_with_and_without_a_search() {
         view::highlight("", Some(&search), &font, &p).sections.len(),
         1
     );
+}
+
+#[test]
+fn the_title_bar_has_a_calc_button() {
+    let mut h = harness();
+    type_text(&mut h, "```table\na = sum(1, 2)\n```\n");
+    let [calc, theme] = ["Calculate note", "Change theme"].map(|b| h.get_by_label(b).rect());
+    assert!(calc.right() <= theme.left() + 1.0);
+    click(&mut h, "Calculate note");
+    assert!(active_text(&h).contains("==> 3\n"));
+    type_text(&mut h, "more");
+    assert!(active_text(&h).ends_with("more"));
+}
+
+#[test]
+fn old_results_are_converted_on_opening() {
+    let old = "```table\na = 2 * 3    //6  # six\n```\n{a = 6}\n";
+    let vault = Vault::new("calc-old", &[("old.md", old)]);
+    let mut h = vault.open(&["old.md"]);
+    let new = "```table\na = 2 * 3  # six\n==> 6\n```\n{a = 6}\n";
+    assert_eq!(active_text(&h), new);
+    assert!(h.state().docs[0].is_dirty());
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), old);
+}
+
+#[test]
+fn file_tree_opens_notes_with_mouse_and_keyboard() {
+    let notes = [("a/one.md", "1"), ("a/two.md", "2"), ("b/three.txt", "3")];
+    let vault = Vault::new("tree", &notes);
+    let mut h = vault.open(&["a/one.md"]);
+    let wide = text_box(&h, 0).left();
+    press(&mut h, Modifiers::COMMAND, Key::E);
+    assert!(text_box(&h, 0).left() > wide);
+    // The note is selected, and its folder is open.
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(active_text(&h), "2");
+    // Typing goes to the note.
+    type_text(&mut h, "x");
+    assert_eq!(active_text(&h), "x2");
+
+    click(&mut h, "b");
+    click(&mut h, "three.txt");
+    assert_eq!(active_text(&h), "3");
+    // Esc goes back to the text, and the tree stays.
+    click(&mut h, "b");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().tree_open);
+    type_text(&mut h, "y");
+    assert_eq!(active_text(&h), "y3");
+    press(&mut h, Modifiers::COMMAND, Key::E);
+    assert!(!h.state().tree_open);
+    type_text(&mut h, "z");
+    assert_eq!(active_text(&h), "yz3");
+
+    // Two panes and the tree fit in the smallest window.
+    press(&mut h, Modifiers::ALT, Key::V);
+    press(&mut h, Modifiers::COMMAND, Key::E);
+    h.set_size(egui::vec2(770.0, 520.0));
+    h.run_steps(3);
+    let app = h.state();
+    let (active, other) = (app.active, app.other_index().unwrap());
+    let (active, other) = (text_box(&h, active), text_box(&h, other));
+    assert!(
+        active.width() > 100.0 && other.width() > 100.0,
+        "{active} {other}"
+    );
+    // Not in zen mode.
+    press(&mut h, Modifiers::NONE, Key::F12);
+    assert!(h.query_by_label("three.txt").is_none());
 }

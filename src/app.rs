@@ -34,6 +34,7 @@ use crate::{
     sys,
     theme::Theme,
     timer::{Timer, format_gap},
+    tree::Tree,
 };
 
 const FONT_SIZES: RangeInclusive<f32> = 10.0..=72.0;
@@ -85,7 +86,8 @@ enum Command {
     ToggleWrap,
     /// Shows two documents at once, or goes back to one.
     ToggleSplit(Direction),
-    OtherPane,
+    /// Shows or hides the file tree.
+    ToggleTree,
     OpenSearch,
     CloseSearch,
     FindNext,
@@ -123,7 +125,7 @@ const SHORTCUTS: [(Modifiers, Key, Command); 24] = [
         Key::V,
         Command::ToggleSplit(Direction::SideBySide),
     ),
-    (Modifiers::COMMAND, Key::E, Command::OtherPane),
+    (Modifiers::COMMAND, Key::E, Command::ToggleTree),
     (Modifiers::COMMAND, Key::L, Command::ToggleLineNumbers),
     (Modifiers::ALT, Key::Z, Command::ToggleWrap),
     (Modifiers::COMMAND, Key::F, Command::OpenSearch),
@@ -229,6 +231,10 @@ pub struct App {
     uncalculated: Vec<u64>,
     /// A link to follow, and the document it is in.
     clicked_link: Option<(u64, String)>,
+    tree: Tree,
+    tree_open: bool,
+    /// Moves the keyboard to the tree.
+    focus_tree: bool,
     /// Words to write, or 0 for no goal.
     goal: usize,
 
@@ -308,6 +314,9 @@ impl App {
             finder: Finder::default(),
             uncalculated: Vec::new(),
             clicked_link: None,
+            tree: Tree::default(),
+            tree_open: false,
+            focus_tree: false,
             goal: stored(key::GOAL)
                 .and_then(|s| s.parse().ok())
                 .map_or(0, |goal: usize| goal.min(MAX_GOAL)),
@@ -555,6 +564,7 @@ impl App {
             )));
             return false;
         }
+        self.tree.refresh();
         true
     }
 
@@ -655,7 +665,12 @@ impl App {
                     self.close_tab(id);
                 }
             }
-            Command::NextTab => self.select((self.active + 1) % count),
+            // With two panes, this switches between them. Ctrl+Shift+Tab still goes through all
+            // tabs.
+            Command::NextTab => {
+                let next = (self.active + 1) % count;
+                self.select(self.other_index().unwrap_or(next));
+            }
             Command::PreviousTab => self.select((self.active + count - 1) % count),
             Command::ToggleTimer => {
                 if !self.timer.is_running() && !self.timer.is_paused() {
@@ -702,10 +717,14 @@ impl App {
                 self.scroll_to_cursor = true;
             }
             Command::ToggleSplit(direction) => self.toggle_split(direction),
-            Command::OtherPane => {
-                if let Some(index) = self.other_index() {
-                    self.select(index);
-                }
+            Command::ToggleTree if self.zen => {
+                self.notice = Some(("There is no file tree in zen mode".into(), now));
+            }
+            Command::ToggleTree => {
+                self.tree_open = !self.tree_open;
+                self.focus_tree = self.tree_open;
+                self.focus_editor = !self.tree_open;
+                self.tree.forget();
             }
             Command::OpenSearch => self.open_search(ctx),
             Command::CloseSearch => {
@@ -772,6 +791,7 @@ impl App {
         let Some(rename) = self.rename.take() else {
             return;
         };
+        self.tree.refresh();
         if let Some(doc) = self.docs.iter_mut().find(|d| d.id == rename.id)
             && let Err(e) = doc.rename(&rename.text)
         {
@@ -852,6 +872,7 @@ impl App {
     }
 
     fn calculate_active(&mut self, ctx: &egui::Context, now: Instant) {
+        self.focus_editor = true;
         self.finder.begin();
         match self.calculate(ctx, self.active) {
             Ok((values, warnings)) => {

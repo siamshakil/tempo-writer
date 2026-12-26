@@ -15,6 +15,7 @@ mod sys;
 mod theme;
 mod timer;
 mod title_bar;
+mod tree;
 mod widgets;
 
 use eframe::egui;

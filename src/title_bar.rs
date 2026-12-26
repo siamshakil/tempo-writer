@@ -5,12 +5,20 @@ use eframe::egui::{
     Stroke, Ui, ViewportCommand, WidgetInfo, pos2, vec2,
 };
 
+use crate::{fonts, widgets::icon};
+
 pub const HEIGHT: f32 = 40.0;
 const BUTTON_WIDTH: f32 = 46.0;
 const RESIZE_EDGE: f32 = 5.0;
 
-/// Fills the available space. Returns true if the theme button was clicked.
-pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Clicked {
+    Theme,
+    Calc,
+}
+
+/// Fills the available space. Returns which of the app's own buttons was clicked.
+pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> Option<Clicked> {
     let rect = ui.max_rect();
     let maximized = is_maximized(ui);
 
@@ -77,6 +85,16 @@ pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> bool {
     }
     let theme = theme.on_hover_text(format!("Theme: {theme_name}"));
 
+    let (calc, stroke) = button(ui, next(), "Calculate note", false);
+    let (icon, font) = match fonts::icons(ui.ctx(), 15.0) {
+        Some(font) => (icon::CALC, font),
+        None => ('=', FontId::proportional(18.0)),
+    };
+    let c = calc.rect.center();
+    ui.painter()
+        .text(c, Align2::CENTER_CENTER, icon, font, stroke.color);
+    let calc = calc.on_hover_text("Calculate (F9)");
+
     let text = Rect::from_min_max(rect.min + vec2(18.0, 0.0), pos2(right, rect.bottom()));
     ui.painter().with_clip_rect(text).text(
         text.left_center(),
@@ -85,7 +103,11 @@ pub fn show(ui: &mut Ui, title: &str, theme_name: &str) -> bool {
         FontId::proportional(13.0),
         ui.visuals().text_color(),
     );
-    theme.clicked()
+    if theme.clicked() {
+        Some(Clicked::Theme)
+    } else {
+        calc.clicked().then_some(Clicked::Calc)
+    }
 }
 
 fn button(ui: &Ui, rect: Rect, name: &str, danger: bool) -> (Response, Stroke) {

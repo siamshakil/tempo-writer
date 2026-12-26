@@ -13,6 +13,8 @@ pub mod icon {
     pub const ADD: char = '\u{e710}';
     pub const CLOSE: char = '\u{e711}';
     pub const DOWN: char = '\u{e70d}';
+    pub const RIGHT: char = '\u{e76c}';
+    pub const FOLDER: char = '\u{e8b7}';
     pub const UP: char = '\u{e70e}';
     pub const SEARCH: char = '\u{e721}';
     pub const RESET: char = '\u{e72c}';
@@ -219,7 +221,7 @@ pub fn tomato_button(ui: &mut Ui, p: &Palette) -> Response {
 
 /// A line in a menu, with its shortcut on the right.
 pub fn menu_item(ui: &mut Ui, p: &Palette, icon: char, text: &str, shortcut: &str) -> Response {
-    let size = vec2(ui.available_width(), 32.0);
+    let size = vec2(ui.available_width(), 31.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
     paint_back(ui, p, &response, Color32::TRANSPARENT);

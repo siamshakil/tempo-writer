@@ -60,6 +60,13 @@ impl fmt::Display for LinkError {
     }
 }
 
+/// The nearest folder with an `.obsidian` folder in it: this one, or one around it.
+pub fn vault_of(folder: &Path) -> Option<&Path> {
+    folder
+        .ancestors()
+        .find(|folder| folder.join(".obsidian").is_dir())
+}
+
 /// The notes of a vault by their file name in small letters.
 type Listing = HashMap<String, Vec<PathBuf>>;
 
@@ -104,9 +111,7 @@ impl Finder {
         if name.is_empty() || !parts.iter().all(is_plain) {
             return Err(not_found());
         }
-        let vault = folder
-            .ancestors()
-            .find(|folder| folder.join(".obsidian").is_dir());
+        let vault = vault_of(folder);
         if is_near || parts.len() > 1 {
             let root = vault.filter(|_| !is_near).unwrap_or(folder);
             let mut path = root.to_owned();

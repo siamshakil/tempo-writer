@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Version | 0.9.3 |
+| Version | 0.9.4 |
 | Date | 2026-12-26 |
 | Platform | Windows 10/11, 64-bit (tested on Windows 11) |
 | Program file | `TempoWriter.exe` (single file, no installer) |
@@ -130,10 +130,8 @@ Numbers in notes stay correct with Calc: a note defines a value once, calculates
 ```table
 # plate
 var = 10
-var2 = var * 5
-==> 50
-thk = [[motor-plate]].thickness
-==> 6
+var2 = var * 5  ==> 50
+thk = [[motor-plate]].thickness  ==> 6
 ```
 
 We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-plate]].thickness = 6} mm.
@@ -152,8 +150,10 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side {[[motor-pl
   | Constant | `pi`, also as `{pi}` in the text. It can't be redefined |
   | Other notes | `[[note]].name` |
 
-- **Results:** a formula gets its result on the line below, after `==>`. A plain number gets none. A result whose formula is gone is removed. Other text after `==>` is an error, so it is never overwritten.
-  - Version 0.9.1 wrote `//50` after the formula instead. These results are moved when the note is calculated.
+- **Results:** a formula gets its result at the end of its line, after `==>` and any comment. A plain number gets none, and one that is left there is removed. Other text after `==>` is an error, so it is never overwritten.
+  - Results are shown at the right edge of the text. That is only on screen: in the file there are two spaces before `==>`. A line that is too long wraps as usual.
+  - The cursor stays out of results. End goes to the end of the formula, Enter there starts a line below, and Delete there removes the result.
+  - Version 0.9.1 wrote `//50` after the formula, and 0.9.3 wrote `==> 50` on the line below. These results are moved when the note is calculated.
 - **In the text**, `{name}` becomes `{name = value}`, and `{[[note]].name}` works the same way. Later, only the value changes. Code and math (`$...$` and `$$...$$`) are left alone.
 - **Values from other notes** are calculated from the formulas there, also through several notes. The old results are not used, and the other note is never changed. If it is open in a tab, its unsaved text counts.
 - **When:** with F9 or Ctrl+Shift+C, the button left of the theme button, or in the menu, and once when a note opens. If values change on opening, the note is marked as unsaved. Nothing is saved by itself. Notes without a `table` block or a value from another note are not touched.

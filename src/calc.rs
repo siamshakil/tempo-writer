@@ -14,7 +14,7 @@ use regex::Regex;
 
 /// How deep brackets and signs can be nested, so that no text can exhaust the stack.
 const MAX_DEPTH: usize = 100;
-/// Starts the line with a result, below its formula.
+/// Comes before a result, at the end of its formula's line.
 const ARROW: &str = "==>";
 const USE_HASH: &str = "Use # for comments";
 const NO_END: &str = "this table block has no end (```)";
@@ -99,9 +99,9 @@ pub fn calculate(key: &Path, text: &str, fetch: &mut Fetch) -> Result<Outcome, V
     for i in 0..calc.notes[0].variables.len() {
         let value = calc.evaluate((0, i));
         let variable = &calc.notes[0].variables[i];
-        removals.extend(variable.old_result.clone());
+        removals.extend(variable.old_results.iter().cloned());
         match (&variable.slot, value.map(format_number)) {
-            (Some(Slot::New(at)), Some(value)) => edit(*at..*at, format!("\n{ARROW} {value}")),
+            (Some(Slot::New(at)), Some(value)) => edit(*at..*at, format!("  {ARROW} {value}")),
             (Some(Slot::Result(range)), Some(value)) => {
                 let empty = text[range.clone()].trim().is_empty();
                 let space = if empty { " " } else { "" };
@@ -286,7 +286,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
         let (slashes, comment) = split_line(before);
         let is_comment = slashes.is_some() || comment < before.len();
         let (name, _) = lead.split_once('=')?;
-        if is_comment || before.trim_start().starts_with(ARROW) {
+        if is_comment || before.contains(ARROW) {
             return None;
         }
         defines = Some(name.trim().to_owned());
@@ -619,7 +619,7 @@ struct Note {
     names: HashMap<String, usize>,
     /// Lines that don't even have a name.
     bad_lines: Vec<(usize, String)>,
-    /// Results without a formula right above them. These lines are removed.
+    /// Results on their own line, as version 0.9.3 wrote them. They are removed.
     stray: Vec<Range<usize>>,
     /// The line of a table block without an end.
     unclosed: Option<usize>,
@@ -633,13 +633,13 @@ struct Variable {
     again: Vec<usize>,
     /// Nowhere for a plain number, or after an error.
     slot: Option<Slot>,
-    /// Where version 0.9.1 wrote the result: `//50` after the formula.
-    old_result: Option<Range<usize>>,
+    /// Results in other places, such as `//50` from version 0.9.1.
+    old_results: Vec<Range<usize>>,
 }
 
 /// Where the result goes.
 enum Slot {
-    /// On a new line after this place.
+    /// At this place, with an arrow.
     New(usize),
     Result(Range<usize>),
 }
@@ -669,28 +669,18 @@ impl Note {
                 break;
             }
             let mut start = body.start;
-            // Whether the line above is a formula that can have a result.
-            let mut above = false;
             for content in text[body].split_inclusive('\n') {
                 line += 1;
-                let formula_above = std::mem::take(&mut above);
                 if let Some(result) = read_result(content) {
                     match result {
                         Err(message) => note.bad_lines.push((line, message)),
-                        Ok(range) if formula_above => {
-                            let range = range.start + start..range.end + start;
-                            if let Some(variable) = note.variables.last_mut() {
-                                variable.slot = Some(Slot::Result(range));
-                            }
-                        }
-                        Ok(_) => note.stray.push(start..start + content.len()),
+                        Ok(range) => note.stray.push(range.start + start..range.end + start),
                     }
                 } else {
                     match read_line(content, start) {
                         Ok(None) => {}
                         Ok(Some(mut variable)) => {
                             variable.line = line;
-                            above = variable.slot.is_some();
                             note.add(variable);
                         }
                         Err(message) => note.bad_lines.push((line, message)),
@@ -718,14 +708,24 @@ impl Note {
     }
 }
 
-/// Reads `name = expression  # comment`. `offset` is where the line is in the text.
+/// Reads `name = expression  # comment  ==> result`. `offset` is where the line is in the text.
 fn read_line(line: &str, offset: usize) -> Result<Option<Variable>, String> {
     let line = line.trim_end();
     if line.is_empty() || line.trim_start().starts_with('#') {
         return Ok(None);
     }
-    let (slashes, comment) = split_line(line);
-    let content = &line[..slashes.unwrap_or(comment)];
+    let arrow = find_arrow(line);
+    // Without the result, if that is the last part.
+    let body = match &arrow {
+        Some(arrow) if arrow.whole.end == line.len() => line[..arrow.whole.start].trim_end(),
+        _ => line,
+    };
+    let (slashes, comment) = split_line(body);
+    let content = &body[..slashes.unwrap_or(comment)];
+    let content = match &arrow {
+        Some(arrow) if arrow.whole.start < content.len() => &content[..arrow.whole.start],
+        _ => content,
+    };
     let Some((name, expression)) = content.split_once('=') else {
         return Err("expected \"name = expression\"".to_owned());
     };
@@ -740,12 +740,27 @@ fn read_line(line: &str, offset: usize) -> Result<Option<Variable>, String> {
     let expression = expression.trim();
     let is_number = RESULT.is_match(expression);
     let mut formula = Formula::parse(expression);
-    let mut old_result = None;
-    if let Some(at) = slashes {
+    let mut old_results = Vec::new();
+    let mut slot = Slot::New(offset + line.len());
+    if let Some(arrow) = &arrow {
+        let whole = &arrow.whole;
+        match &arrow.number {
+            None => formula = formula.and(Err(USE_HASH.to_owned())),
+            Some(number) if whole.end == line.len() && !is_number => {
+                slot = Slot::Result(offset + number.start..offset + number.end);
+            }
+            // Before a comment, or after a plain number.
+            Some(_) => {
+                let start = line[..whole.start].trim_end().len();
+                old_results.push(offset + start..offset + whole.end);
+            }
+        }
+    }
+    if let Some(at) = slashes.filter(|at| arrow.as_ref().is_none_or(|a| *at < a.whole.start)) {
         // What is between "//" and the comment.
-        let result = line[at + 2..comment].trim_end();
+        let result = body[at + 2..comment].trim_end();
         if result.is_empty() || RESULT.is_match(result.trim_start()) {
-            old_result = Some(offset + end..offset + at + 2 + result.len());
+            old_results.push(offset + end..offset + at + 2 + result.len());
         } else if !is_number {
             formula = formula.and(Err(USE_HASH.to_owned()));
         }
@@ -758,24 +773,105 @@ fn read_line(line: &str, offset: usize) -> Result<Option<Variable>, String> {
         line: 0,
         formula,
         again: Vec::new(),
-        slot: (!is_number).then_some(Slot::New(offset + line.len())),
-        old_result,
+        slot: (!is_number).then_some(slot),
+        old_results,
     }))
 }
 
-/// Where the number is in `==> 50  # comment`, if this is such a line.
+struct Arrow {
+    /// With the number.
+    whole: Range<usize>,
+    /// `None` if there is other text after the arrow.
+    number: Option<Range<usize>>,
+}
+
+/// Finds `==> 50` in a line without space at its end. It can be before or after a comment.
+fn find_arrow(line: &str) -> Option<Arrow> {
+    let (_, comment) = split_line(line);
+    let (start, end) = match line[..comment].find(ARROW) {
+        Some(start) => (start, line[..comment].trim_end().len()),
+        // A comment can have arrows of its own, so only a number at the end counts.
+        None => (line.rfind(ARROW)?, line.len()),
+    };
+    let after = &line[start + ARROW.len()..end];
+    let number = after.trim();
+    let number = (number.is_empty() && start < comment || RESULT.is_match(number))
+        .then(|| end - after.trim_start().len()..end);
+    if number.is_none() && start >= comment {
+        return None;
+    }
+    // Any space after an arrow without a number belongs to the place for the number.
+    let number = number.map(|n| {
+        if n.is_empty() {
+            start + ARROW.len()..end
+        } else {
+            n
+        }
+    });
+    Some(Arrow {
+        whole: start..end,
+        number,
+    })
+}
+
+/// A result at the end of a line in a table.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// The start of the line.
+    pub line: usize,
+    /// Where the part before the result ends, and the cursor stays.
+    pub formula_end: usize,
+    pub arrow: usize,
+    /// The end of the line.
+    pub end: usize,
+}
+
+/// The results that are shown at the right edge, from start to end.
+pub fn results(text: &str) -> Vec<Shown> {
+    let mut results = Vec::new();
+    // This happens at every redraw, so it first rules out most texts.
+    if !text.contains(ARROW) || !text.contains("```") {
+        return results;
+    }
+    for region in regions(text) {
+        let Region::Table { body, .. } = region else {
+            continue;
+        };
+        let mut line = body.start;
+        for content in text[body].split_inclusive('\n') {
+            let trimmed = content.trim_end();
+            if content.contains(ARROW)
+                && !trimmed.trim_start().starts_with(['#', '='])
+                && let Some(arrow) = find_arrow(trimmed)
+                && arrow.whole.end == trimmed.len()
+                && arrow
+                    .number
+                    .is_some_and(|number| !trimmed[number].trim().is_empty())
+            {
+                let before = &trimmed[..arrow.whole.start];
+                // Only the space that comes with the arrow, not what is being typed.
+                let space = before.len() - before.trim_end_matches(' ').len();
+                results.push(Shown {
+                    line,
+                    formula_end: line + before.len() - space.min(2),
+                    arrow: line + before.len(),
+                    end: line + content.trim_end_matches(['\r', '\n']).len(),
+                });
+            }
+            line += content.len();
+        }
+    }
+    results
+}
+
+/// What to remove from a line that only has a result, `==> 50  # comment`.
 fn read_result(line: &str) -> Option<Result<Range<usize>, String>> {
-    let content = line.trim_end();
-    let start = content.len() - content.trim_start().strip_prefix(ARROW)?.len();
-    let end = content[start..]
-        .find('#')
-        .map_or(content.len(), |i| start + i);
-    let result = content[start..end].trim();
-    Some(if result.is_empty() {
-        Ok(start..end)
-    } else if RESULT.is_match(result) {
-        let start = end - content[start..end].trim_start().len();
-        Ok(start..start + result.len())
+    let content = line.trim_start().strip_prefix(ARROW)?;
+    let comment = content.find('#').unwrap_or(content.len());
+    let result = content[..comment].trim();
+    // The comment stays.
+    Some(if result.is_empty() || RESULT.is_match(result) {
+        Ok(0..line.len() - (content.len() - comment))
     } else {
         Err(USE_HASH.to_owned())
     })

@@ -31,8 +31,8 @@ fn table(lines: &str) -> String {
 /// The result of one formula.
 fn value(formula: &str) -> String {
     let out = calc(&table(&format!("x = {formula}")));
-    let line = out.lines().nth(2).unwrap();
-    line.strip_prefix("==> ").expect(line).to_owned()
+    let line = out.lines().nth(1).unwrap();
+    line.split_once("  ==> ").expect(line).1.to_owned()
 }
 
 fn error(formula: &str) -> String {
@@ -47,10 +47,10 @@ fn t1_t2_t3_results_in_the_table_and_the_text() {
     let out = calc(text);
     assert_eq!(
         out,
-        "```table\nvar = 56\nvar2 = var * 5%\n==> 2.8\n```\nIt is {var2 = 2.8}.\n"
+        "```table\nvar = 56\nvar2 = var * 5%  ==> 2.8\n```\nIt is {var2 = 2.8}.\n"
     );
     let out = calc(&out.replace("56", "100"));
-    assert!(out.contains("5%\n==> 5\n") && out.contains("{var2 = 5}"));
+    assert!(out.contains("5%  ==> 5\n") && out.contains("{var2 = 5}"));
 }
 
 #[test]
@@ -62,7 +62,7 @@ fn the_example_in_the_prd() {
     let (out, outcome) = run(&[("main", main), ("motor-plate", &other)]).unwrap();
     assert_eq!(
         out,
-        "```table\n# plate\nvar = 10\nvar2 = var * 5\n==> 50\nthk = [[motor-plate]].thickness\n==> 6\n\
+        "```table\n# plate\nvar = 10\nvar2 = var * 5  ==> 50\nthk = [[motor-plate]].thickness  ==> 6\n\
         ```\n\nWe need {var2 = 50} hours. The plate is {thk = 6} mm, the motor side \
         {[[motor-plate]].thickness = 6} mm.\n"
     );
@@ -129,7 +129,7 @@ fn numbers_are_short_but_keep_their_size() {
 #[test]
 fn t5_order_does_not_matter_even_between_tables() {
     let out = calc("```table\nb = a * 2\n```\n{a} {b}\n```table\na = 3\n```");
-    assert!(out.contains("b = a * 2\n==> 6\n") && out.contains("{a = 3} {b = 6}"));
+    assert!(out.contains("b = a * 2  ==> 6\n") && out.contains("{a = 3} {b = 6}"));
 }
 
 #[test]
@@ -199,42 +199,67 @@ fn thousands_of_variables_in_a_row() {
         .collect();
     let text = table(&format!("{}\nv20000 = 0", lines.join("\n")));
     let (out, _) = run(&[("main", &text)]).unwrap();
-    assert!(out.contains("v0 = v1 + 1\n==> 20000\n"));
+    assert!(out.contains("v0 = v1 + 1  ==> 20000\n"));
 }
 
 #[test]
-fn results_are_below_their_formulas() {
+fn results_are_after_their_formulas() {
     for (lines, expected) in [
-        ("x = 2*3", "x = 2*3\n==> 6"),
-        ("x = 2*3\n==> 5", "x = 2*3\n==> 6"),
-        ("x = 2*3\n==>", "x = 2*3\n==> 6"),
-        ("x = 2*3\n  ==>5  # c", "x = 2*3\n  ==>6  # c"),
-        ("x = 2*3  # http://a.b", "x = 2*3  # http://a.b\n==> 6"),
+        ("x = 2*3", "x = 2*3  ==> 6"),
+        ("x = 2*3 ==>5", "x = 2*3 ==>6"),
+        ("x = 2*3  ==>", "x = 2*3  ==> 6"),
+        ("x = 2*3  # http://a.b", "x = 2*3  # http://a.b  ==> 6"),
+        ("x = 2*3  # six  ==> 5", "x = 2*3  # six  ==> 6"),
+        ("x = 2*3  ==> 5  # six", "x = 2*3  # six  ==> 6"),
+        ("x = 2*3  # a ==> b", "x = 2*3  # a ==> b  ==> 6"),
         ("x = 10", "x = 10"),
         ("x = -10", "x = -10"),
         // Results that lost their formula.
+        ("x = 10  ==> 6", "x = 10"),
+        ("x = 10  # c  ==> 6", "x = 10  # c"),
+        // From version 0.9.3, on the line below.
+        ("x = 2*3\n==> 5", "x = 2*3  ==> 6"),
+        ("x = 2*3\n==>", "x = 2*3  ==> 6"),
+        ("x = 2*3\n  ==>5  # c", "x = 2*3  ==> 6\n# c"),
         ("x = 10\n==> 6", "x = 10"),
-        ("==> 6\nx = 2*3\n==> 6\n==> 6", "x = 2*3\n==> 6"),
-        ("x = 2*3\ny = 1\n==> 6", "x = 2*3\n==> 6\ny = 1"),
-        ("x = 2*3\n\n==> 6", "x = 2*3\n==> 6\n"),
+        (
+            "==> 6\nx = 2*3\n==> 6\n==> 6\ny = 1",
+            "x = 2*3  ==> 6\ny = 1",
+        ),
         // From version 0.9.1.
-        ("x = 2*3    //5", "x = 2*3\n==> 6"),
-        ("x = 2*3//", "x = 2*3\n==> 6"),
-        ("x = 2*3    //6  # six", "x = 2*3  # six\n==> 6"),
+        ("x = 2*3    //5", "x = 2*3  ==> 6"),
+        ("x = 2*3//", "x = 2*3  ==> 6"),
+        ("x = 2*3    //6  # six", "x = 2*3  # six  ==> 6"),
         ("x = 10    //9  # c", "x = 10  # c"),
         ("x = 10 // my note", "x = 10 // my note"),
-        ("  # only // text", "  # only // text"),
+        ("  # only // text ==> 5", "  # only // text ==> 5"),
         ("", ""),
     ] {
-        assert_eq!(calc(&table(lines)), table(expected));
+        let expected = table(expected).replace("\n\n```", "\n```");
+        let out = calc(&table(lines)).replace("\n\n```", "\n```");
+        assert_eq!(out, expected, "{lines}");
     }
     assert_eq!(
-        errors(&table("x = 2*3\n==> six\ny = nope")),
+        errors(&table("x = 2*3  ==> six\n==> six\ny = nope")),
         [
+            "Line 2: Use # for comments",
             "Line 3: Use # for comments",
             "Line 4: \"nope\" is not defined"
         ]
     );
+}
+
+#[test]
+fn finds_results_to_show_at_the_right() {
+    let text =
+        "```table\nx = 2*3   ==> 6\ny = 1  # c ==> 5 \n# ==> 1\nz = 1 ==>\n==> 6\n```\n==> 7\n";
+    let found = results(text);
+    let parts = found.iter().map(|r| {
+        let before = &text[r.line..r.formula_end];
+        (before, &text[r.arrow..r.end])
+    });
+    let expected = [("x = 2*3 ", "==> 6"), ("y = 1  # c", "==> 5 ")];
+    assert_eq!(parts.collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -244,7 +269,7 @@ fn only_new_values_are_counted() {
         (outcome.values, outcome.edits.len())
     };
     assert_eq!(count("x = 2*3    //6"), (1, 2));
-    assert_eq!(count("x = 2\n==> 6"), (0, 1));
+    assert_eq!(count("x = 2  ==> 6"), (0, 1));
 }
 
 #[test]
@@ -254,7 +279,7 @@ fn t13_other_text_after_slashes_is_kept() {
 
 #[test]
 fn t12_code_and_math_are_left_alone() {
-    let table = "```table\nx = 1 + 1\n==> 2\n```\n";
+    let table = "```table\nx = 1 + 1  ==> 2\n```\n";
     for text in [
         "`{x}` and ``a ` {x}``",
         "$a {x} b$ and $$\n{x}\n\n{x}$$",
@@ -283,7 +308,7 @@ fn t12_code_and_math_are_left_alone() {
 
 #[test]
 fn only_the_value_in_the_text_changes() {
-    let table = "```table\nx = 1 + 1\n==> 2\n```\n";
+    let table = "```table\nx = 1 + 1  ==> 2\n```\n";
     for (old, new) in [
         ("{x=5}", "{x=2}"),
         ("{x =   -5.5 }", "{x =   2 }"),
@@ -298,7 +323,7 @@ fn only_the_value_in_the_text_changes() {
 #[test]
 fn pi_works_in_the_text_and_in_formulas() {
     let out = calc(&(table("area = pi * 10^2") + "{pi} {pi = 3} {area}"));
-    assert!(out.contains("10^2\n==> 314.159\n"), "{out}");
+    assert!(out.contains("10^2  ==> 314.159\n"), "{out}");
     assert!(out.ends_with("{pi = 3.142} {pi = 3.142} {area = 314.159}"));
     assert_eq!(
         errors(&table("pi = 3")),
@@ -308,7 +333,7 @@ fn pi_works_in_the_text_and_in_formulas() {
 
 #[test]
 fn unknown_names_may_be_ordinary_text() {
-    let text = table("x = 1 + 1\n==> 2") + "{who} and {what}";
+    let text = table("x = 1 + 1  ==> 2") + "{who} and {what}";
     let (out, outcome) = run(&[("main", &text)]).unwrap();
     assert_eq!((out, outcome.warnings), (text, 2));
 }
@@ -326,7 +351,7 @@ fn names_in_other_scripts() {
     // With a vowel sign and a conjunct, whose marks are not letters.
     let out =
         calc(&(table("দৈর্ঘ্য = 4\nক্ষেত্র = দৈর্ঘ্য ^ 2\nVar = 1\nvar = 2") + "মোট {ক্ষেত্র} মিমি {Var}"));
-    assert!(out.contains("^ 2\n==> 16\n"));
+    assert!(out.contains("^ 2  ==> 16\n"));
     assert!(out.ends_with("মোট {ক্ষেত্র = 16} মিমি {Var = 1}"));
 }
 
@@ -334,8 +359,8 @@ fn names_in_other_scripts() {
 fn t8_t9_values_through_several_notes() {
     let a = table("x = [[b]].y * 2");
     let b =
-        table("y = [[c]].z + own\n==> 999\nown = 1\nbad = 1 / 0\nbad2 = = 3\ntwice = 1\ntwice = 2");
-    let c = table("z = 10 / 4\n==> 111\nback = [[main]].x");
+        table("y = [[c]].z + own  ==> 999\nown = 1\nbad = 1 / 0\nbad2 = = 3\ntwice = 1\ntwice = 2");
+    let c = table("z = 10 / 4  ==> 111\nback = [[main]].x");
     let (out, _) = run(&[("main", &a), ("b", &b), ("c", &c)]).unwrap();
     assert!(out.contains("==> 7\n"), "{out}");
 }
@@ -437,7 +462,7 @@ fn knows_what_is_being_typed() {
         "```table\na = 2e|",
         "```table\na = 2  # th|",
         "```table\n# [[no|",
-        "```table\na = 2 * 3\n==> th|",
+        "```table\na = 2 * 3  ==> th|",
     ] {
         assert_eq!(typing(text), None, "{text}");
     }
@@ -446,6 +471,6 @@ fn knows_what_is_being_typed() {
 
 #[test]
 fn names_of_an_unfinished_table() {
-    let text = "```table\na = 1\nb = a *\n==> 5\n# c = 1\n```\nd = 1\n```table\ne = 2\na = 3\n";
+    let text = "```table\na = 1\nb = a *  ==> 5\n# c = 1\n```\nd = 1\n```table\ne = 2\na = 3\n";
     assert_eq!(variable_names(text), ["a", "b", "e"]);
 }

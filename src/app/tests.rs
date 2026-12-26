@@ -1200,7 +1200,7 @@ fn error_message<'a>(h: &'a Harness<'static, App>) -> &'a str {
 #[test]
 fn t4_t16_calc_with_both_shortcuts_is_one_undo_step() {
     let text = "```table\na = 2\nb = a * 3\n```\n{b} {who} end";
-    let done = "```table\na = 2\nb = a * 3\n==> 6\n```\n{b = 6} {who} end";
+    let done = "```table\na = 2\nb = a * 3  ==> 6\n```\n{b = 6} {who} end";
     for (modifiers, key) in [(Modifiers::NONE, Key::F9), (CTRL_SHIFT, Key::C)] {
         let mut h = harness();
         type_text(&mut h, text);
@@ -1255,8 +1255,8 @@ fn calc_errors_change_nothing_and_fit_on_the_screen() {
     assert!(h.state().dialog.is_none());
 }
 
-const PART: &str = "```table\nthickness = 2 * 3\n==> 111\n```\n";
-const PLATE: &str = "```table\nthk = [[part]].thickness\n==> 1\n```\nThe plate: {thk = 1}\n";
+const PART: &str = "```table\nthickness = 2 * 3  ==> 111\n```\n";
+const PLATE: &str = "```table\nthk = [[part]].thickness  ==> 1\n```\nThe plate: {thk = 1}\n";
 
 #[test]
 fn t8_t14_notes_are_calculated_when_the_app_starts() {
@@ -1280,7 +1280,7 @@ fn t8_t14_notes_are_calculated_when_the_app_starts() {
 
 #[test]
 fn t15_notes_that_are_up_to_date_stay_unchanged() {
-    let current = "```table\na = 1\nb = a + 1\n==> 2\n```\n{b = 2} {x}\n";
+    let current = "```table\na = 1\nb = a + 1  ==> 2\n```\n{b = 2} {x}\n";
     let plain = "Only {text} and [[links]].\n";
     let vault = Vault::new("calc-same", &[("current.md", current), ("plain.md", plain)]);
     let mut h = vault.open(&["current.md", "plain.md"]);
@@ -1442,7 +1442,7 @@ fn links_are_coloured_with_and_without_a_search() {
     let font = FontId::proportional(18.0);
     let text = "বাংলা [[note]] note";
     let parts = |search: Option<&Search>| {
-        let job = view::highlight(text, search, &font, &p);
+        let job = view::highlight(text, search, &[], &font, &p);
         assert_eq!(job.text, text);
         let parts = job.sections.iter().map(|s| {
             let range = s.byte_range.start.0..s.byte_range.end.0;
@@ -1478,7 +1478,9 @@ fn links_are_coloured_with_and_without_a_search() {
     );
     // An empty text still has a line for the cursor.
     assert_eq!(
-        view::highlight("", Some(&search), &font, &p).sections.len(),
+        view::highlight("", Some(&search), &[], &font, &p)
+            .sections
+            .len(),
         1
     );
 }
@@ -1517,7 +1519,7 @@ fn old_results_are_converted_on_opening() {
     let old = "```table\na = 2 * 3    //6  # six\n```\n{a = 6}\n";
     let vault = Vault::new("calc-old", &[("old.md", old)]);
     let mut h = vault.open(&["old.md"]);
-    let new = "```table\na = 2 * 3  # six\n==> 6\n```\n{a = 6}\n";
+    let new = "```table\na = 2 * 3  # six  ==> 6\n```\n{a = 6}\n";
     assert_eq!(active_text(&h), new);
     assert!(h.state().docs[0].is_dirty());
     press(&mut h, Modifiers::COMMAND, Key::Z);
@@ -1662,4 +1664,72 @@ fn suggests_links_and_values_of_other_notes() {
     assert!(active_text(&h).ends_with("thickness} {[[part]].thickness}"));
     press(&mut h, Modifiers::NONE, Key::F9);
     assert!(active_text(&h).ends_with(" {[[part]].thickness = 6}"));
+}
+
+#[test]
+fn results_are_at_the_right_edge_and_the_cursor_stays_out() {
+    let text = "```table\nx = 2 * 3\nlong_name = x + 10\n```\n";
+    let vault = Vault::new("calc-right", &[("a.md", text)]);
+    let mut h = vault.open(&["a.md"]);
+    let done = "```table\nx = 2 * 3  ==> 6\nlong_name = x + 10  ==> 16\n```\n";
+    assert_eq!(active_text(&h), done);
+
+    // Both end at the same place, also after a resize.
+    let edge = |h: &mut Harness<'static, App>| {
+        let ends = ["==> 6\n", "==> 16\n"].map(|result| {
+            let at = done.find(result).unwrap() + result.trim_end().len();
+            let ctx = h.ctx.clone();
+            let font = h.state_mut().editor_font(&ctx);
+            let width = text_box(h, 0).width();
+            let gaps = view::result_gaps(&h.ctx, done, &font, width);
+            let mut job = view::highlight(done, None, &gaps, &font, &Theme::Sky.palette());
+            job.wrap.max_width = width;
+            let galley = h.ctx.fonts_mut(|f| f.layout_job(job));
+            let place = galley.pos_from_cursor(cursor_at(done, at));
+            (place.center().x, place.center().y, width)
+        });
+        assert!((ends[0].0 - ends[1].0).abs() < 1.0, "{ends:?}");
+        assert!(ends[0].2 - ends[0].0 < 8.0, "{ends:?}");
+        assert!(ends[0].1 < ends[1].1);
+    };
+    edge(&mut h);
+    h.set_size(egui::vec2(800.0, 600.0));
+    h.run_steps(3);
+    edge(&mut h);
+
+    // End goes to the end of the formula, and the result stays behind what is typed.
+    let place = |h: &mut Harness<'static, App>| {
+        press(h, Modifiers::COMMAND | Modifiers::CTRL, Key::Home);
+        press(h, Modifiers::NONE, Key::ArrowDown);
+        press(h, Modifiers::NONE, Key::End);
+    };
+    place(&mut h);
+    type_slowly(&mut h, " + 1");
+    assert!(active_text(&h).contains("x = 2 * 3 + 1  ==> 6\n"));
+    press(&mut h, Modifiers::NONE, Key::F9);
+    assert!(active_text(&h).contains("x = 2 * 3 + 1  ==> 7\nlong_name = x + 10  ==> 17\n"));
+    // Enter starts a line below the result, and Backspace takes it back.
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    type_text(&mut h, "y = 1");
+    assert!(active_text(&h).contains("==> 7\ny = 1\nlong"));
+    // Right goes to the next line, and Left comes back to the formula.
+    place(&mut h);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    type_text(&mut h, "z");
+    assert!(
+        active_text(&h).contains("==> 7\nzy = 1"),
+        "{}",
+        active_text(&h)
+    );
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    press(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    type_text(&mut h, "0");
+    assert!(active_text(&h).contains("x = 2 * 3 + 10  ==> 7\ny = 1"));
+    // Delete removes the whole result, and Backspace joins lines without it.
+    press(&mut h, Modifiers::NONE, Key::Delete);
+    assert!(active_text(&h).contains("x = 2 * 3 + 10\ny = 1"));
+    press(&mut h, Modifiers::NONE, Key::F9);
+    press(&mut h, Modifiers::NONE, Key::ArrowRight);
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    assert!(active_text(&h).contains("x = 2 * 3 + 10y = 1\n"));
 }

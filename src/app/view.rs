@@ -19,7 +19,7 @@ use super::{
     TEXT_WIDTHS, byte_offset, clock, cursor_at, editor_id, prepare_editor, tab_label,
 };
 use crate::{
-    cursor,
+    calc, cursor,
     fonts::{self, SystemFonts},
     links,
     motion::Motion,
@@ -661,10 +661,14 @@ impl App {
                                 search.refresh(text);
                             }
                             let search = search_open.then_some(&*search);
-                            let mut job = highlight(text, search, &layout_font, p);
+                            let results = result_gaps(ui.ctx(), text, &layout_font, wrap_width);
+                            let mut job = highlight(text, search, &results, &layout_font, p);
                             job.wrap.max_width = if wrap { wrap_width } else { f32::INFINITY };
                             ui.fonts_mut(|f| f.layout_job(job))
                         };
+                        if active && !has_dialog {
+                            keys_at_result(ui, id, &doc.text);
+                        }
                         // We draw our own cursor.
                         ui.visuals_mut().text_cursor.stroke.color = Color32::TRANSPARENT;
                         let mut output = TextEdit::multiline(&mut doc.text)
@@ -687,6 +691,16 @@ impl App {
                             if self.timer.is_running() {
                                 self.written += doc.words() as i64 - before;
                             }
+                        }
+                        // The cursor stays out of results, as they are not for typing.
+                        if let Some(mut range) = output.cursor_range.filter(|r| r.is_empty())
+                            && let Some(to) = before_result(&doc.text, range.primary)
+                        {
+                            range.primary = to;
+                            range.secondary = to;
+                            output.state.cursor.set_char_range(Some(range));
+                            output.state.clone().store(ui.ctx(), id);
+                            output.cursor_range = Some(range);
                         }
                         let to_screen = output.galley_pos.to_vec2();
                         // With Ctrl, a click on a link opens the note.
@@ -1924,16 +1938,95 @@ fn theme_preview(ui: &mut Ui, p: &Palette, theme: Theme, selected: bool) -> egui
     response
 }
 
-/// Colours links, and marks what is searched for.
+/// Where the results in tables start, and the space before each that moves it to the right edge.
+pub(super) fn result_gaps(
+    ctx: &egui::Context,
+    text: &str,
+    font: &FontId,
+    width: f32,
+) -> Vec<(usize, f32)> {
+    /// The parts of a line are laid out on their own, which can make it a little wider.
+    const SPARE: f32 = 4.0;
+    let results = calc::results(text).into_iter();
+    let gap = |result: calc::Shown| {
+        let line = text[result.line..result.end].to_owned();
+        let used = ctx.fonts_mut(|f| f.layout_no_wrap(line, font.clone(), Color32::WHITE));
+        // A line that is too long wraps as usual.
+        (result.arrow, (width - used.size().x - SPARE).max(0.0))
+    };
+    results.map(gap).collect()
+}
+
+/// Where the cursor goes if it is in a result: to the end of the formula.
+fn before_result(text: &str, cursor: CCursor) -> Option<CCursor> {
+    let results = calc::results(text);
+    if results.is_empty() {
+        return None;
+    }
+    let at = byte_offset(text, cursor);
+    let result = results.iter().find(|r| r.formula_end < at && at <= r.end)?;
+    Some(cursor_at(text, result.formula_end))
+}
+
+/// Keys next to a result work as if it were not there. Moves the cursor before the text box
+/// sees the key.
+fn keys_at_result(ui: &Ui, id: Id, text: &str) {
+    // The cursor goes to the end of the result, or selects it.
+    let (skip, delete, backspace) = ui.input(|i| {
+        let typed = i.events.iter().any(|e| matches!(e, egui::Event::Text(_)));
+        let pressed = |key| !typed && !i.modifiers.shift && i.key_pressed(key);
+        (
+            pressed(Key::Enter) || pressed(Key::ArrowRight),
+            pressed(Key::Delete),
+            pressed(Key::Backspace),
+        )
+    });
+    if !(skip || delete || backspace) || !ui.memory(|m| m.has_focus(id)) {
+        return;
+    }
+    let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) else {
+        return;
+    };
+    let Some(range) = state.cursor.char_range().filter(|r| r.is_empty()) else {
+        return;
+    };
+    let results = calc::results(text);
+    if results.is_empty() {
+        return;
+    }
+    let at = byte_offset(text, range.primary);
+    let mut set = |from: usize, to: usize| {
+        let range = CCursorRange::two(cursor_at(text, from), cursor_at(text, to));
+        state.cursor.set_char_range(Some(range));
+    };
+    if let Some(result) = results.iter().find(|r| r.formula_end == at) {
+        if skip {
+            set(result.end, result.end);
+        } else if delete {
+            set(at, result.end);
+        }
+    } else if backspace
+        && let Some(result) = results.iter().rfind(|r| r.end < at)
+        && matches!(&text[result.end..at], "\n" | "\r\n")
+    {
+        // Joins the lines, without the result between them.
+        set(result.formula_end, at);
+    }
+    state.store(ui.ctx(), id);
+}
+
+/// Colours links, and marks what is searched for. `results` are places with space before them.
 pub(super) fn highlight(
     text: &str,
     search: Option<&Search>,
+    results: &[(usize, f32)],
     font: &FontId,
     p: &Palette,
 ) -> LayoutJob {
     /// Keeps typing fast when nearly everything matches.
     const MAX_HIGHLIGHTS: usize = 5000;
     let mut links = links::find(text).peekable();
+    let mut results = results.iter().peekable();
     let matches = search.map_or(&[][..], Search::matches);
     let current = search.map_or(0, Search::current);
     let mut found = matches
@@ -1942,12 +2035,13 @@ pub(super) fn highlight(
         .skip(current.saturating_sub(MAX_HIGHLIGHTS / 2))
         .take(MAX_HIGHLIGHTS)
         .peekable();
-    if text.is_empty() || (links.peek().is_none() && found.peek().is_none()) {
+    let is_plain = links.peek().is_none() && found.peek().is_none() && results.peek().is_none();
+    if text.is_empty() || is_plain {
         return LayoutJob::simple(text.to_owned(), font.clone(), p.text, 0.0);
     }
     let mut job = LayoutJob::default();
     let mut done = 0;
-    // Each step goes to the next place where a link or a match starts or ends.
+    // Each step goes to the next place where a link, a match or a result starts or ends.
     while done < text.len() {
         while links.next_if(|link| link.end <= done).is_some() {}
         while found.next_if(|(_, found)| found.end <= done).is_some() {}
@@ -1973,7 +2067,11 @@ pub(super) fn highlight(
                 end = end.min(found.start);
             }
         }
-        job.append(&text[done..end], 0.0, format);
+        let gap = results.next_if(|(start, _)| *start <= done);
+        if let Some((start, _)) = results.peek() {
+            end = end.min(*start);
+        }
+        job.append(&text[done..end], gap.map_or(0.0, |(_, gap)| *gap), format);
         done = end;
     }
     job

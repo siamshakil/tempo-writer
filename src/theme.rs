@@ -41,6 +41,11 @@ pub struct Palette {
     /// Search results, and the current one.
     pub found: Color32,
     pub found_current: Color32,
+    /// Behind words that are new, or gone, compared with a version.
+    pub added: Color32,
+    pub removed: Color32,
+    /// Where something is gone.
+    pub removed_line: Color32,
 }
 
 const SKY: [Color32; 4] = [
@@ -109,6 +114,9 @@ impl Theme {
                 alert: rgb(178, 28, 20),
                 found: rgb(255, 232, 120),
                 found_current: rgb(255, 165, 60),
+                added: rgb(176, 232, 190),
+                removed: rgb(255, 200, 196),
+                removed_line: rgb(208, 60, 50),
             },
             Self::Sunset => Palette {
                 dark: true,
@@ -126,6 +134,9 @@ impl Theme {
                 alert: rgb(255, 170, 160),
                 found: rgb(122, 62, 20),
                 found_current: rgb(176, 66, 16),
+                added: rgb(24, 96, 58),
+                removed: rgb(128, 40, 48),
+                removed_line: rgb(255, 110, 100),
             },
             // The accent is the gold of the veins in the stone.
             Self::Jade => Palette {
@@ -144,6 +155,9 @@ impl Theme {
                 alert: rgb(255, 184, 164),
                 found: rgb(104, 82, 14),
                 found_current: rgb(164, 84, 10),
+                added: rgb(24, 96, 58),
+                removed: rgb(128, 40, 48),
+                removed_line: rgb(255, 110, 100),
             },
             Self::Dark => Palette {
                 dark: true,
@@ -161,6 +175,9 @@ impl Theme {
                 alert: rgb(255, 120, 110),
                 found: rgb(95, 80, 0),
                 found_current: rgb(172, 72, 0),
+                added: rgb(24, 96, 58),
+                removed: rgb(128, 40, 48),
+                removed_line: rgb(255, 110, 100),
             },
             Self::White => Palette {
                 dark: false,
@@ -178,6 +195,9 @@ impl Theme {
                 alert: rgb(190, 30, 20),
                 found: rgb(255, 232, 120),
                 found_current: rgb(255, 165, 60),
+                added: rgb(176, 232, 190),
+                removed: rgb(255, 200, 196),
+                removed_line: rgb(208, 60, 50),
             },
         }
     }

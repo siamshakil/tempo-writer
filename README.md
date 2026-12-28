@@ -77,6 +77,9 @@ TempoWriter shows the results in the table at the right edge of the text. You ca
 - **Timer:** count up or count down, with or without a set time when counting up.
 - **Word goal:** set a target, such as 250 words, and see your progress and words per minute.
 - **Rename:** double-click a tab to rename the note and its file.
+- **Images:** rest the mouse on `![[photo.png]]` for a preview, and click it to keep the image open next to your text. Paste a screenshot with Ctrl+V, and it is saved in a folder next to the note.
+- **Versions:** save a version of your note, try different directions from it, and compare them word by word while you write.
+- **Zip it:** put a note into one zip file with its images and linked notes. The links still work after unzipping.
 - **Zen mode:** nothing on screen but your text.
 - **Five themes:** Sky, Sunset, Jade, Dark and White, with any installed font.
 - **Crash recovery:** unsaved text is back at the next start.
@@ -100,8 +103,10 @@ It needs 64-bit Windows 10 or 11, and has been tested on Windows 11.
 | F5 / Shift+F5 | Start or pause / reset the timer |
 | Ctrl+P | Log time |
 | Ctrl+; | Today's date, such as 2026-12-27 |
+| F6 | Versions of the note |
+| F8 / Shift+F8 | Next / previous change |
 | F9 or Ctrl+Shift+C | Calculate the note |
-| Ctrl+click | Open a linked note |
+| Ctrl+click | Open a linked note or image |
 | Alt+V / Alt+H | Split view side by side / stacked |
 | Ctrl+Tab | Go to the other pane, or the next tab |
 | Ctrl+E | File tree |

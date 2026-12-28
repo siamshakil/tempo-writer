@@ -117,6 +117,7 @@ fn font_can_be_picked_and_cleared() {
     let mut h = harness();
     type_text(&mut h, "hello");
     click(&mut h, "Menu");
+    click(&mut h, "Settings");
     click(&mut h, "Appearance…");
     let name = h.state().system_fonts.as_ref().unwrap().names()[0].clone();
     click(&mut h, &name);
@@ -166,6 +167,7 @@ fn themes_change_with_the_button_and_in_the_window() {
         assert_eq!(h.state().theme, expected);
     }
     click(&mut h, "Menu");
+    click(&mut h, "Settings");
     click(&mut h, "Appearance…");
     click(&mut h, "Sunset theme");
     assert_eq!(h.state().theme, Theme::Sunset);
@@ -795,10 +797,15 @@ fn the_menu_fits_in_the_smallest_window() {
     h.set_size(egui::vec2(770.0, 520.0));
     h.run_steps(3);
     click(&mut h, "Menu");
-    for item in ["New", "Zen mode"] {
+    // Both menus fit next to each other.
+    click(&mut h, "View");
+    for item in ["New", "Settings", "File tree", "Zen mode"] {
         let rect = h.get_by_label(item).rect();
         assert!(rect.top() >= 0.0 && rect.bottom() <= 520.0, "{item} {rect}");
+        assert!(rect.left() >= 0.0 && rect.right() <= 770.0, "{item} {rect}");
     }
+    click(&mut h, "Zen mode");
+    assert!(h.state().zen && h.query_by_label("Settings").is_none());
 }
 
 fn double_click(h: &mut Harness<'static, App>, label: &str) {
@@ -1128,6 +1135,7 @@ fn page_keys_move_the_cursor_and_the_view() {
 fn motion_window_changes_scrolling_and_the_cursor() {
     let mut h = harness();
     click(&mut h, "Menu");
+    click(&mut h, "Settings");
     click(&mut h, "Motion…");
     assert!(h.query_all_by_label("Soft stop").next().is_some());
     h.state_mut().motion.stop = 95.0;
@@ -1436,13 +1444,378 @@ fn t17_t18_ctrl_click_opens_the_right_note() {
     assert_eq!(h.state().docs[0].text, main);
 }
 
+/// A vault with a note that has these lines, and two images.
+fn image_vault(name: &str, text: &str) -> Vault {
+    let vault = Vault::new(
+        name,
+        &[("main.md", text), ("two.md", "second"), ("bad.png", "?")],
+    );
+    let picture =
+        |width, height| ::image::RgbImage::from_pixel(width, height, ::image::Rgb([9; 3]));
+    std::fs::create_dir(vault.0.join("files")).unwrap();
+    picture(1200, 600)
+        .save(vault.0.join("files/wide.png"))
+        .unwrap();
+    picture(40, 80)
+        .save(vault.0.join("small photo.jpg"))
+        .unwrap();
+    vault
+}
+
+/// Pictures are read in the background, so this waits for them.
+fn wait_for(h: &mut Harness<'static, App>, label: &str) -> egui::Rect {
+    for _ in 0..500 {
+        h.step();
+        if let Some(found) = h.query_by_label(label) {
+            return found.rect();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("{label} did not appear");
+}
+
+fn hover(h: &mut Harness<'static, App>, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.run_steps(4);
+}
+
+const WIDE: &str = "Preview: wide.png  1200 × 600";
+
+#[test]
+fn resting_on_an_image_link_shows_a_preview() {
+    let text =
+        "Some text\n![[wide.png]]\n\n![x](small%20photo.jpg)\n\n[[gone.png]] [[bad.png]] [[two]]\n";
+    let vault = image_vault("image-preview", text);
+    let mut h = vault.open(&["main.md"]);
+    let wide = place_of(&h, "wide.png");
+    h.event(egui::Event::PointerMoved(wide));
+    h.step();
+    assert!(h.query_by_label_contains("Preview").is_none()); // Not at once.
+    let preview = wait_for(&mut h, WIDE);
+    assert!(preview.top() > wide.y && preview.width() > 300.0 && preview.width() < 400.0);
+
+    // The mouse can go onto it, but not elsewhere.
+    hover(&mut h, preview.center());
+    h.get_by_label(WIDE);
+    hover(&mut h, preview.right_bottom() + egui::vec2(60.0, 60.0));
+    assert!(h.query_by_label(WIDE).is_none());
+
+    // A small one is not made larger.
+    let small = place_of(&h, "small%20");
+    hover(&mut h, small);
+    let preview = wait_for(&mut h, "Preview: small photo.jpg  40 × 80");
+    assert!(preview.height() < 130.0);
+    // Typing and Esc hide it, until the mouse moves again.
+    type_text(&mut h, "x");
+    h.run_steps(5);
+    assert!(h.query_by_label_contains("Preview").is_none());
+    hover(&mut h, small + egui::vec2(2.0, 0.0));
+    h.get_by_label_contains("Preview: small");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    h.run_steps(5);
+    assert!(h.query_by_label_contains("Preview").is_none());
+    type_text(&mut h, "y"); // The editor still has the keyboard.
+    assert_eq!(active_text(&h).lines().next(), Some("xySome text"));
+
+    let link = place_of(&h, "gone.png");
+    hover(&mut h, link);
+    h.get_by_label("Preview: Image \"gone.png\" not found");
+    let link = place_of(&h, "bad.png");
+    hover(&mut h, link);
+    for _ in 0..500 {
+        if h.query_by_label_contains("Could not show").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    h.get_by_label_contains("Could not show this image");
+    let link = place_of(&h, "[[two]]");
+    hover(&mut h, link);
+    assert!(h.query_by_label_contains("Preview").is_none());
+}
+
+fn paste_image(h: &mut Harness<'static, App>, color: egui::Color32) {
+    let picture = egui::ColorImage::filled([120, 60], color);
+    h.event(egui::Event::PasteImage(std::sync::Arc::new(picture)));
+    h.run_steps(3);
+}
+
+#[test]
+fn pasted_images_get_a_name_and_a_link() {
+    let vault = Vault::new("paste-image", &[("sub/my note.md", "Before  after\n")]);
+    let folder = vault.0.join("sub/my note-assets");
+    let mut h = vault.open(&["sub/my note.md"]);
+    let before = place_of(&h, "Before ");
+    click_at(&mut h, before + egui::vec2(200.0, 0.0)); // The end of the line.
+
+    // Typing goes on after the note's name, and Enter confirms.
+    paste_image(&mut h, egui::Color32::RED);
+    assert_eq!(h.state().pasted.as_ref().unwrap().text, "my note-");
+    assert!(!folder.exists());
+    type_text(&mut h, "plan");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(notice(&h), "Image saved as my note-plan.jpg");
+    assert_eq!(active_text(&h), "Before  after![[my note-plan.jpg]]\n");
+    assert!(folder.join("my note-plan.jpg").is_file() && h.state().dialog.is_none());
+    type_text(&mut h, " x");
+
+    // A taken or impossible name can be corrected.
+    paste_image(&mut h, egui::Color32::RED);
+    type_text(&mut h, "plan.png");
+    click(&mut h, "Confirm");
+    h.get_by_label("There is already an image named my note-plan.jpg.");
+    type_text(&mut h, "?");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_label_contains("A file name can't contain");
+    press(&mut h, Modifiers::NONE, Key::Backspace);
+    for _ in 0..4 {
+        press(&mut h, Modifiers::NONE, Key::Backspace);
+    }
+    type_text(&mut h, "[2]");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.get_by_label_contains("The name can't contain");
+    // Cancel and Esc save nothing.
+    click(&mut h, "Cancel");
+    paste_image(&mut h, egui::Color32::RED);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().dialog.is_none() && h.state().pasted.is_none());
+    let text = "Before  after![[my note-plan.jpg]] x\n";
+    assert_eq!(active_text(&h), text);
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);
+
+    // The link works at once, and one undo takes it back. The file stays.
+    let link = place_of(&h, "note-plan");
+    hover(&mut h, link);
+    wait_for(&mut h, "Preview: my note-plan.jpg  120 × 60");
+    type_text(&mut h, "y");
+    assert_eq!(active_text(&h), text.replace(" x", " xy"));
+}
+
+#[test]
+fn pasted_images_have_a_default_name() {
+    let vault = Vault::new("paste-default", &[("a.md", "")]);
+    let folder = vault.0.join("a-assets");
+    let mut h = vault.open(&["a.md"]);
+    let mut text = String::new();
+    // With the button, and without a name. The second one is in the same second.
+    for (button, ending) in [("Default", ""), ("Confirm", "-2")] {
+        paste_image(&mut h, egui::Color32::RED);
+        let pasted = h.state_mut().pasted.as_mut().unwrap();
+        let time = pasted.default.strip_prefix("a-20").unwrap();
+        assert!(time.len() == 15 && time.matches('-').count() == 3, "{time}");
+        pasted.default = "a-2026-12-28-101530".to_owned();
+        click(&mut h, button);
+        let name = format!("a-2026-12-28-101530{ending}.jpg");
+        assert!(folder.join(&name).is_file(), "{name}");
+        text += &format!("![[{name}]]");
+        assert_eq!(active_text(&h), text);
+    }
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), "![[a-2026-12-28-101530.jpg]]");
+
+    // There is no question for an empty image, in the search box, or without a file.
+    paste_image(&mut h, egui::Color32::TRANSPARENT);
+    assert_eq!(notice(&h), "The copied image is empty");
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    paste_image(&mut h, egui::Color32::RED);
+    assert!(h.state().dialog.is_none());
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    click(&mut h, "New tab");
+    paste_image(&mut h, egui::Color32::RED);
+    assert_eq!(notice(&h), "Save this note first to paste images");
+    assert!(h.state().dialog.is_none());
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+}
+
+#[test]
+fn a_failed_paste_changes_nothing() {
+    // A file is in the way of the folder.
+    let vault = Vault::new("paste-fails", &[("a.md", "text"), ("a-assets", "")]);
+    let mut h = vault.open(&["a.md"]);
+    paste_image(&mut h, egui::Color32::RED);
+    click(&mut h, "Default");
+    h.get_by_label_contains("Could not save it");
+    click(&mut h, "Cancel");
+    assert_eq!(active_text(&h), "text");
+}
+
+#[test]
+fn images_are_suggested_in_links() {
+    let vault = image_vault("suggest-images", "");
+    let mut h = vault.open(&["main.md"]);
+    type_text(&mut h, "![[");
+    let mut all = suggested(&h);
+    all.sort();
+    assert_eq!(all, ["bad.png", "small photo.jpg", "wide.png"]);
+    type_text(&mut h, "wi");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(active_text(&h), "![[wide.png]]");
+    // A plain link can lead to both. Formulas only use notes.
+    type_text(&mut h, " [[");
+    let all = suggested(&h);
+    assert_eq!((all[0].as_str(), all.len()), ("two", 4));
+    type_text(&mut h, "small");
+    assert_eq!(suggested(&h), ["small photo.jpg"]);
+    press(&mut h, Modifiers::NONE, Key::Tab);
+    type_text(&mut h, " {[[");
+    assert_eq!(suggested(&h), ["two"]);
+}
+
+#[test]
+fn an_image_opens_next_to_the_text() {
+    let text = "Some text\n![[wide.png]]\n\n![x](small%20photo.jpg)\n\n[[gone.png]]\n";
+    let vault = image_vault("image-pane", text);
+    let mut h = vault.open(&["main.md"]);
+    let full = text_box(&h, 0).width();
+    let wide = place_of(&h, "wide.png");
+
+    // A normal click places the cursor.
+    click_at(&mut h, wide);
+    assert!(h.state().image.is_none());
+    h.event(egui::Event::PointerMoved(wide + egui::vec2(3.0, 0.0)));
+    let preview = wait_for(&mut h, WIDE);
+    click_at(&mut h, preview.center());
+    let pane = wait_for(&mut h, "Image: wide.png");
+    assert!(h.query_by_label(WIDE).is_none());
+    assert!(text_box(&h, 0).width() < full && pane.left() > text_box(&h, 0).right());
+    type_text(&mut h, "Z"); // Where the click was.
+    assert!(active_text(&h).contains("Z") && active_text(&h).starts_with("Some text\n![["));
+    assert_eq!(h.state().docs.len(), 1);
+
+    // The next one takes its place.
+    let small = place_of(&h, "small%20");
+    ctrl_click(&mut h, small);
+    wait_for(&mut h, "Image: small photo.jpg");
+    assert!(h.query_by_label("Image: wide.png").is_none());
+    let gone = place_of(&h, "gone.png");
+    ctrl_click(&mut h, gone);
+    assert_eq!(notice(&h), "Image \"gone.png\" not found");
+    assert!(h.state().image.is_some());
+
+    // The search closes first.
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().image.is_some() && !h.state().search_open);
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().image.is_none());
+    assert_eq!(text_box(&h, 0).width(), full);
+    type_text(&mut h, "Q");
+    assert!(active_text(&h).contains("Q"));
+
+    // Zen mode has no panes.
+    press(&mut h, Modifiers::NONE, Key::F12);
+    let small = place_of(&h, "small%20");
+    ctrl_click(&mut h, small);
+    assert_eq!(notice(&h), "Leave zen mode to open images");
+}
+
+#[test]
+fn an_image_covers_the_other_pane_and_gives_it_back() {
+    let vault = image_vault("image-split", "![[wide.png]]\n");
+    let mut h = vault.open(&["main.md", "two.md"]);
+    h.state_mut().select(0);
+    press(&mut h, Modifiers::ALT, Key::V);
+    let split = h.state().split;
+    let wide = place_of(&h, "wide.png");
+    ctrl_click(&mut h, wide);
+    let pane = wait_for(&mut h, "Image: wide.png");
+    assert!(pane.left() > text_box(&h, 0).right());
+    // The covered note opens on the side of the text, and the image stays.
+    h.state_mut().select(1);
+    h.run_steps(3);
+    assert_eq!(h.get_by_label("Image: wide.png").rect(), pane);
+    assert!(text_box(&h, 1).right() < pane.left());
+    h.state_mut().select(0);
+    // Stacked moves it below, and the same again closes it.
+    press(&mut h, Modifiers::ALT, Key::H);
+    let below = h.get_by_label("Image: wide.png").rect();
+    assert!(below.top() > text_box(&h, 0).top() + 100.0 && below.width() > pane.width());
+    press(&mut h, Modifiers::ALT, Key::V);
+    click(&mut h, "Close image");
+    assert!(h.state().image.is_none());
+    assert_eq!(h.state().split, split);
+    assert!(text_box(&h, 1).left() > text_box(&h, 0).right());
+
+    // Closing tabs behind it does no harm.
+    let wide = place_of(&h, "wide.png");
+    ctrl_click(&mut h, wide);
+    h.state_mut().close_tab(2);
+    h.state_mut().close_tab(3);
+    h.run_steps(3);
+    h.get_by_label("Image: wide.png");
+    press(&mut h, Modifiers::ALT, Key::V);
+    assert!(h.state().image.is_none() && h.state().split.is_none());
+}
+
+#[test]
+fn the_wheel_zooms_an_image_and_dragging_moves_it() {
+    let vault = image_vault("image-zoom", "![[wide.png]]\n");
+    let mut h = vault.open(&["main.md"]);
+    let wide = place_of(&h, "wide.png");
+    ctrl_click(&mut h, wide);
+    let pane = wait_for(&mut h, "Image: wide.png");
+    let zoom = |h: &Harness<'static, App>| h.state().image.as_ref().unwrap().zoom;
+    // Waits until it is there.
+    for _ in 0..500 {
+        if h.query_by_label_contains("%").is_some() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        h.step();
+    }
+    assert_eq!(zoom(&h), None);
+    let wheel = |h: &mut Harness<'static, App>, steps: f32| {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, steps),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+        h.run_steps(8);
+    };
+    hover(&mut h, pane.center());
+    wheel(&mut h, 5.0);
+    let closer = zoom(&h).unwrap();
+    assert!(closer > 0.5 && closer < 3.0, "{closer}");
+    let font_size = h.state().font_size;
+
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    let start = pane.center();
+    h.event(button(start, true));
+    h.step();
+    for x in [30.0, 60.0] {
+        h.event(egui::Event::PointerMoved(start + egui::vec2(x, 0.0)));
+        h.step();
+    }
+    h.event(button(start + egui::vec2(60.0, 0.0), false));
+    h.run_steps(3);
+    let moved = h.state().image.as_ref().unwrap().offset;
+    assert!(moved.x > 20.0 && moved.y == 0.0, "{moved:?}");
+    // Writing goes on at once.
+    type_text(&mut h, "x");
+    assert!(active_text(&h).contains('x'));
+
+    hover(&mut h, pane.center());
+    wheel(&mut h, -30.0);
+    assert_eq!(zoom(&h), None);
+    assert_eq!(h.state().image.as_ref().unwrap().offset, egui::Vec2::ZERO);
+    assert_eq!(h.state().font_size, font_size);
+}
+
 #[test]
 fn links_are_coloured_with_and_without_a_search() {
     let p = Theme::Sky.palette();
     let font = FontId::proportional(18.0);
     let text = "বাংলা [[note]] note";
     let parts = |search: Option<&Search>| {
-        let job = view::highlight(text, search, &[], &font, &p);
+        let job = view::highlight(text, search, &[], &[], &font, &p);
         assert_eq!(job.text, text);
         let parts = job.sections.iter().map(|s| {
             let range = s.byte_range.start.0..s.byte_range.end.0;
@@ -1478,7 +1851,7 @@ fn links_are_coloured_with_and_without_a_search() {
     );
     // An empty text still has a line for the cursor.
     assert_eq!(
-        view::highlight("", Some(&search), &[], &font, &p)
+        view::highlight("", Some(&search), &[], &[], &font, &p)
             .sections
             .len(),
         1
@@ -1682,7 +2055,7 @@ fn results_are_at_the_right_edge_and_the_cursor_stays_out() {
             let font = h.state_mut().editor_font(&ctx);
             let width = text_box(h, 0).width();
             let gaps = view::result_gaps(&h.ctx, done, &font, width);
-            let mut job = view::highlight(done, None, &gaps, &font, &Theme::Sky.palette());
+            let mut job = view::highlight(done, None, &gaps, &[], &font, &Theme::Sky.palette());
             job.wrap.max_width = width;
             let galley = h.ctx.fonts_mut(|f| f.layout_job(job));
             let place = galley.pos_from_cursor(cursor_at(done, at));
@@ -1788,4 +2161,326 @@ fn undefined_names_are_shown_and_results_can_be_cleared() {
     assert_eq!(notice(&h), "Calc: 2 results cleared");
     press(&mut h, Modifiers::COMMAND, Key::Z);
     assert_eq!(active_text(&h), done);
+}
+
+fn pane<'a>(h: &'a Harness<'static, App>) -> &'a history::VersionsPane {
+    h.state().versions.as_ref().unwrap()
+}
+
+fn save_version(h: &mut Harness<'static, App>, name: &str) {
+    click(h, "Save version");
+    type_text(h, name);
+    press(h, Modifiers::NONE, Key::Enter);
+    assert_eq!(notice(h), format!("Saved as {name}"));
+}
+
+#[test]
+fn versions_are_saved_compared_and_continued() {
+    let vault = Vault::new("versions", &[("essay.md", "The harbour was very quiet.\n")]);
+    let mut h = vault.open(&["essay.md"]);
+    press(&mut h, Modifiers::NONE, Key::F6);
+    assert!(!vault.0.join(".versions").exists());
+    save_version(&mut h, "Base");
+    h.get_by_label("No changes");
+
+    // The comparison follows the typing.
+    type_text(&mut h, "Listen! ");
+    h.get_by_label("1 change");
+    h.get_by_label(" +1 ");
+    save_version(&mut h, "Flow A");
+    h.get_by_label("No changes");
+    click(&mut h, "Base");
+    h.get_by_label("1 change");
+
+    // The text is in a version, so there is no question. It is one undo step.
+    click(&mut h, "Continue from here");
+    assert!(h.state().dialog.is_none());
+    assert_eq!(active_text(&h), "The harbour was very quiet.\n");
+    press(&mut h, Modifiers::COMMAND, Key::Z);
+    assert_eq!(active_text(&h), "Listen! The harbour was very quiet.\n");
+    press(&mut h, Modifiers::COMMAND, Key::Y);
+
+    // Text that would be lost is asked about, and saved as a branch.
+    type_text(&mut h, "New ");
+    let new = active_text(&h);
+    click(&mut h, "Flow A");
+    click(&mut h, "Continue from here");
+    click(&mut h, "Cancel");
+    assert_eq!(active_text(&h), new);
+    click(&mut h, "Continue from here");
+    click(&mut h, "Save version first");
+    assert_eq!(active_text(&h), "Listen! The harbour was very quiet.\n");
+    let Some(Ok(history)) = &pane(&h).history else {
+        panic!()
+    };
+    assert_eq!(history.text(3).unwrap(), new);
+    assert_eq!(history.get(3).unwrap().parent, Some(1));
+    assert_eq!((history.current(), pane(&h).selected), (Some(2), Some(2)));
+    // The file itself is only written by saving.
+    let file = std::fs::read_to_string(vault.0.join("essay.md")).unwrap();
+    assert_eq!(file, "The harbour was very quiet.\n");
+}
+
+#[test]
+fn two_versions_are_compared_renamed_and_deleted() {
+    let vault = Vault::new(
+        "versions-two",
+        &[("a.md", "one two three\n"), ("b.md", "other")],
+    );
+    let mut h = vault.open(&["a.md", "b.md"]);
+    click(&mut h, "a.md");
+    press(&mut h, Modifiers::NONE, Key::F6);
+    save_version(&mut h, "First");
+    type_text(&mut h, "zero ");
+    save_version(&mut h, "Second");
+    type_text(&mut h, "more ");
+    click(&mut h, "First");
+    click(&mut h, "Compare with…");
+    h.get_by_label("Choose another version to compare it with First.");
+    // With the arrow keys, after a click in the tree.
+    click(&mut h, "First");
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!((pane(&h).base, pane(&h).selected), (Some(1), Some(2)));
+    h.get_by_label("First → Second");
+    h.get_by_label("1 change");
+    press(&mut h, Modifiers::NONE, Key::F8);
+    click(&mut h, "Compare with…");
+    h.get_by_label(" +1 ");
+
+    click(&mut h, "Rename version");
+    type_text(&mut h, "Better");
+    click(&mut h, "Save");
+    h.get_by_label("Better");
+    click(&mut h, "Delete version");
+    click(&mut h, "Cancel");
+    h.get_by_label("Better");
+    click(&mut h, "Delete version");
+    click(&mut h, "Delete");
+    assert!(h.query_by_label("Better").is_none());
+    assert_eq!(pane(&h).selected, Some(1));
+
+    // Each note has its own, also after it was renamed.
+    click(&mut h, "b.md");
+    assert!(pane(&h).selected.is_none());
+    h.get_by_label_contains("Save a version when you like");
+    click(&mut h, "a.md*");
+    h.state_mut().docs[0].text_changed();
+    h.state_mut().run(
+        Command::Rename,
+        &egui::Context::default(),
+        Instant::now(),
+        None,
+    );
+    h.run_steps(3);
+    type_text(&mut h, "c");
+    press(&mut h, Modifiers::NONE, Key::Enter);
+    h.run_steps(3);
+    assert!(vault.0.join(".versions/c.md/versions.json").is_file());
+    assert_eq!(pane(&h).selected, Some(1));
+    // Esc closes it. A note without a file has no versions.
+    click(&mut h, "New tab");
+    h.get_by_label("Save this note first to keep versions of it.");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().versions.is_none());
+    press(&mut h, Modifiers::NONE, Key::F8);
+    assert!(notice(&h).starts_with("Press F6"));
+}
+
+#[test]
+fn note_and_version_scroll_together() {
+    let line = |i: usize| format!("Line number {i} of this note.\n");
+    let old: String = (0..200).map(line).collect();
+    let vault = Vault::new("versions-scroll", &[("a.md", &old)]);
+    let mut h = vault.open(&["a.md"]);
+    press(&mut h, Modifiers::NONE, Key::F6);
+    save_version(&mut h, "Base");
+    // Thirty lines are added at the start of the note, and one is changed further down.
+    let added: String = (0..30).map(|i| format!("Added {i}\n")).collect();
+    type_text(&mut h, &added);
+    let text = active_text(&h).replace("number 150 of", "number 150 in");
+    h.state_mut().docs[0].text = text;
+    h.state_mut().docs[0].text_changed();
+    h.run_steps(5);
+    h.get_by_label("2 changes");
+
+    // How many rows the note is above the version, for the same height on screen.
+    let ahead = |h: &Harness<'static, App>| {
+        let top = |label| h.get_by_label(label).rect().top();
+        let row = h.get_by_label("Text editor").rect().height() / 231.0;
+        (top("Version text") - top("Text editor")) / row
+    };
+    let start = ahead(&h);
+    press(&mut h, Modifiers::NONE, Key::F8);
+    h.run_steps(20);
+    // The note has thirty more lines above, and the version starts a little lower.
+    let at_change = ahead(&h);
+    assert!((at_change - 30.0).abs() < 8.0, "{start} {at_change}");
+    // Nothing moves by itself.
+    for _ in 0..5 {
+        h.step();
+        assert!((ahead(&h) - at_change).abs() < 0.1);
+    }
+
+    // The wheel over the version moves the note too.
+    let top = |h: &Harness<'static, App>| h.get_by_label("Text editor").rect().top();
+    let before = top(&h);
+    let over = h.get_by_label("Close versions").rect().center() + egui::vec2(-100.0, 400.0);
+    hover(&mut h, over);
+    for _ in 0..5 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, 1.0),
+            source: egui::MouseWheelSource::Unknown,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+        });
+        h.step();
+    }
+    h.run_steps(20);
+    assert!(top(&h) - before > 200.0, "{before} {}", top(&h));
+    assert!(
+        (ahead(&h) - at_change).abs() < 1.5,
+        "{at_change} {}",
+        ahead(&h)
+    );
+    // Writing makes the note the one that is followed again.
+    press(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(pane(&h).leader, history::Leader::Note);
+}
+
+/// The names in the zip file next to a note, without its top folder, and a copy of it unzipped.
+fn unzipped(h: &Harness<'static, App>, folder: &Path, to: &str) -> (Vec<String>, Vault) {
+    let name = notice(h).strip_prefix("Saved as ").unwrap();
+    let file = std::fs::File::open(folder.join(name)).unwrap();
+    let mut zip = zip::ZipArchive::new(file).unwrap();
+    let top = format!("{}/", name.strip_suffix(".zip").unwrap());
+    let names = zip
+        .file_names()
+        .map(|n| n.unwrap().strip_prefix(&top).unwrap().to_owned());
+    let mut names: Vec<_> = names.collect();
+    names.sort();
+    let copy = Vault(temp(to));
+    let _ = std::fs::remove_dir_all(&copy.0);
+    zip.extract(&copy.0).unwrap();
+    std::fs::rename(copy.0.join(top), copy.0.join("top")).unwrap();
+    (names, copy)
+}
+
+#[test]
+fn a_note_is_zipped_with_what_it_needs() {
+    let main = "![[wide.png]] ![x](../small%20photo.jpg) [[Costs]] [[work/other|see]] [[gone]]\n\
+                ![[lost.png]] {[[Costs]].total}\n";
+    let vault = image_vault("zip", "unused");
+    for (name, text) in [
+        ("work/main.md", main),
+        ("work/other.md", "![[late.png]] [[far]]"),
+        ("Costs.md", "```table\ntotal = [[Prices]].a * 2\n```\n"),
+        ("deep/Prices.md", "```table\na = 4\n```\n"),
+        ("far.md", "not needed"),
+    ] {
+        let path = vault.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::copy(
+        vault.0.join("files/wide.png"),
+        vault.0.join("files/late.png"),
+    )
+    .unwrap();
+    let mut h = vault.open(&["work/main.md"]);
+    press(&mut h, Modifiers::NONE, Key::F6);
+    save_version(&mut h, "Base");
+    type_text(&mut h, "New ");
+    let text = active_text(&h);
+
+    click(&mut h, "Menu");
+    click(&mut h, "Zip it…");
+    h.get_by_label_contains("ote \"gone\" not found");
+    h.get_by_label_contains("mage \"lost.png\" not found");
+    click(&mut h, "Save and zip");
+    let (names, copy) = unzipped(&h, &vault.0.join("work"), "zip-copy");
+    let expected = [
+        ".obsidian/",
+        "Costs.md",
+        "deep/Prices.md",
+        "files/late.png",
+        "files/wide.png",
+        "small photo.jpg",
+        "work/main.md",
+        "work/other.md",
+    ];
+    println!("{names:?}");
+    for name in expected {
+        assert!(names.iter().any(|n| n == name), "{name} {names:?}");
+    }
+    assert!(
+        !names
+            .iter()
+            .any(|n| n == "far.md" || n.contains(".versions"))
+    );
+    // The note was saved, and all links work in the copy.
+    let copied = |name: &str| std::fs::read(copy.0.join("top").join(name)).unwrap();
+    assert_eq!(
+        String::from_utf8(copied("work/main.md"))
+            .unwrap()
+            .replace("\r\n", "\n"),
+        text
+    );
+    assert_eq!(
+        copied("files/wide.png"),
+        std::fs::read(vault.0.join("files/wide.png")).unwrap()
+    );
+    let note = copy.0.join("top/work/main.md");
+    let mut finder = Finder::default();
+    for link in ["[[Costs]]", "[[work/other|see]]"] {
+        finder.find(Some(&note), link).unwrap();
+    }
+    for link in ["[[wide.png]]", "![x](../small%20photo.jpg)"] {
+        finder.find_image(Some(&note), link).unwrap();
+    }
+
+    // Only the note and its versions.
+    click(&mut h, "Menu");
+    click(&mut h, "Zip it…");
+    for part in ["Images", "Linked notes", "Versions"] {
+        let boxes = h.get_all_by_label(part);
+        boxes.last().unwrap().click();
+        h.run_steps(3);
+    }
+    click(&mut h, "Zip it");
+    let (names, _copy) = unzipped(&h, &vault.0.join("work"), "zip-copy-2");
+    let kept: Vec<_> = names
+        .iter()
+        .filter(|n| n.contains(".versions/main.md/"))
+        .collect();
+    assert_eq!(kept.len(), 2, "{names:?}");
+    assert!(names.iter().any(|n| n == "work/main.md") && !names.iter().any(|n| n.ends_with("png")));
+}
+
+#[test]
+fn zipping_can_be_cancelled_and_needs_a_file() {
+    let vault = Vault::new("zip-cancel", &[("a.md", "text")]);
+    let mut h = vault.open(&["a.md"]);
+    click(&mut h, "Menu");
+    click(&mut h, "Zip it…");
+    press(&mut h, Modifiers::NONE, Key::Escape);
+    assert!(h.state().dialog.is_none() && h.state().zipping.is_none());
+    let zips = || {
+        let files = std::fs::read_dir(&vault.0).unwrap().flatten();
+        files
+            .filter(|f| f.path().extension().is_some_and(|e| e == "zip"))
+            .count()
+    };
+    assert_eq!(zips(), 0);
+    // A second one in the same second gets another name.
+    for count in 1..=2 {
+        click(&mut h, "Menu");
+        click(&mut h, "Zip it…");
+        click(&mut h, "Zip it");
+        assert_eq!(zips(), count);
+    }
+    click(&mut h, "New tab");
+    click(&mut h, "Menu");
+    click(&mut h, "Zip it…");
+    assert_eq!(notice(&h), "Save this note first to zip it");
 }

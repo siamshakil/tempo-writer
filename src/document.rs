@@ -242,7 +242,7 @@ pub fn read_text(path: &Path) -> io::Result<String> {
 }
 
 /// A name that Windows accepts, with the ending of the old one if it has none.
-fn checked_name(name: &str, old: &str) -> io::Result<String> {
+pub fn checked_name(name: &str, old: &str) -> io::Result<String> {
     let invalid = |message: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
     let name = name.trim().trim_end_matches(['.', ' ']);
     if name.is_empty() {

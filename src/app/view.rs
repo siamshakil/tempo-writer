@@ -16,10 +16,14 @@ use eframe::egui::{
 
 use super::{
     Answer, App, Command, Dialog, Direction, FONT_SIZES, MAX_GOAL, Rename, SHORTCUTS, Split,
-    TEXT_WIDTHS, byte_offset, clock, cursor_at, editor_id, prepare_editor, tab_label,
+    TEXT_WIDTHS, byte_offset, clock, cursor_at, editor_id,
+    history::{self, Leader},
+    image::{self, Hovered},
+    prepare_editor, tab_label,
 };
 use crate::{
     calc, cursor,
+    diff::Change,
     fonts::{self, SystemFonts},
     links,
     motion::Motion,
@@ -27,11 +31,11 @@ use crate::{
     theme::{Palette, Theme, paint_gradient},
     timer::{MAX_TARGET, Mode, format_length, parse_length},
     title_bar,
-    widgets::{UiButton, card, choice, icon, menu_item, tomato_button},
+    widgets::{UiButton, card, choice, icon, menu_item, sub_menu, tomato_button},
 };
 
 /// Space around the floating bars.
-const EDGE: i8 = 12;
+pub(super) const EDGE: i8 = 12;
 /// Space between the text and the edge of its sheet.
 const PAPER_PADDING: f32 = 32.0;
 /// Space between line numbers and the text.
@@ -55,12 +59,33 @@ impl App {
                     commands.push(Command::CloseTab(self.docs[self.active].id));
                 }
             });
+            // The text box only knows how to paste text.
+            let editor = editor_id(&self.docs[self.active]);
+            if ui.memory(|m| m.has_focus(editor)) {
+                let pasted = ui.input(|i| {
+                    i.events.iter().find_map(|event| match event {
+                        egui::Event::PasteImage(picture) => Some(picture.clone()),
+                        _ => None,
+                    })
+                });
+                if let Some(picture) = pasted {
+                    self.suggestions = None;
+                    self.paste_image(picture, now);
+                }
+            }
             // Esc first closes the suggestions, an open menu, or stops renaming.
             if self.suggestions.is_some()
                 && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
             {
                 self.suggestions = None;
                 self.focus_editor = true;
+            }
+            if self.preview.as_ref().is_some_and(|p| p.found.is_some())
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.preview = None;
+                self.preview_waits = true;
+                self.focus_editor = true; // Esc takes the keyboard away from it.
             }
             if self.rename.is_none()
                 && (self.search_open || self.zen)
@@ -72,6 +97,15 @@ impl App {
                 } else {
                     Command::ToggleZen
                 });
+            }
+            let in_tree = ui.memory(|m| m.has_focus(Id::unique("file tree")));
+            if self.has_side_pane()
+                && self.rename.is_none()
+                && !(self.zen || self.search_open || in_tree)
+                && !Popup::is_any_open(ui.ctx())
+                && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape))
+            {
+                self.close_side_pane();
             }
         }
 
@@ -114,7 +148,9 @@ impl App {
                 .show_separator_line(false)
                 .show(ui, |ui| self.file_tree(ui, p));
         }
+        self.update_versions(ui.ctx());
         CentralPanel::no_frame().show(ui, |ui| self.panes(ui, p));
+        self.image_preview(ui, p, now);
         if self.zen {
             self.zen_bars(ui, p, now, has_title, &mut commands);
         }
@@ -136,7 +172,13 @@ impl App {
         if !self.uncalculated.is_empty() {
             ui.ctx().request_repaint(); // They are calculated before the next one.
         }
-        if let Some(dialog) = self.dialog.clone()
+        if self.dialog == Some(Dialog::Zip) {
+            self.zip_dialog(ui.ctx(), p, now, frame);
+        } else if self.dialog == Some(Dialog::NameVersion) {
+            self.name_version(ui.ctx(), p, now);
+        } else if self.dialog == Some(Dialog::NameImage) {
+            self.name_image(ui.ctx(), p, now);
+        } else if let Some(dialog) = self.dialog.clone()
             && let Some(answer) = self.show_dialog(ui.ctx(), p, &dialog)
         {
             self.answer(dialog, answer, ui.ctx(), frame);
@@ -144,13 +186,13 @@ impl App {
     }
 
     fn title_bar(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
-        let is_split = self.split.is_some();
-        match title_bar::show(ui, &self.title, self.theme.name(), is_split) {
+        let layout = self.layout();
+        match title_bar::show(ui, &self.title, self.theme.name(), layout.is_some()) {
             Some(title_bar::Clicked::Theme) => self.theme = self.theme.next(),
             Some(title_bar::Clicked::Calc) => commands.push(Command::Calc),
             Some(title_bar::Clicked::Split) => {
                 // The same direction again closes it.
-                let direction = self.split.map_or(Direction::SideBySide, |s| s.direction);
+                let direction = layout.map_or(Direction::SideBySide, |s| s.direction);
                 commands.push(Command::ToggleSplit(direction));
             }
             None => {}
@@ -375,9 +417,14 @@ impl App {
         }
     }
 
-    /// One document, or two if the view is split. Zen mode only shows the active one.
+    /// One document, or two if the view is split, or one and a side pane. Zen mode only shows the
+    /// active one.
     fn panes(&mut self, ui: &mut Ui, p: &Palette) {
-        let (Some(split), Some(other), false) = (self.split, self.other_index(), self.zen) else {
+        let other = self.other_index();
+        let Some(split) = self
+            .layout()
+            .filter(|_| !self.zen && (self.has_side_pane() || other.is_some()))
+        else {
             self.editor(ui, p, self.active);
             return;
         };
@@ -388,14 +435,24 @@ impl App {
         } else {
             (first, second)
         };
-        for (area, index) in [(active_area, self.active), (other_area, other)] {
-            ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
-                self.editor(ui, p, index);
-            });
-        }
+        ui.scope_builder(egui::UiBuilder::new().max_rect(active_area), |ui| {
+            self.editor(ui, p, self.active);
+        });
+        ui.scope_builder(egui::UiBuilder::new().max_rect(other_area), |ui| {
+            if self.image.is_some() {
+                self.image_pane(ui, p);
+            } else if self.versions.is_some() {
+                self.versions_pane(ui, p);
+            } else if let Some(other) = other {
+                self.editor(ui, p, other);
+            }
+        });
         self.divider(ui, p, rect, split);
 
         // Clicking anywhere in the other pane, or moving to it with a screen reader.
+        let Some(other) = other.filter(|_| !self.has_side_pane()) else {
+            return;
+        };
         let id = editor_id(&self.docs[other]);
         let pressed = ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(other_area);
         if self.dialog.is_none() && (pressed || ui.memory(|m| m.has_focus(id))) {
@@ -426,7 +483,7 @@ impl App {
             .interact(gap, id, Sense::click_and_drag())
             .on_hover_and_drag_cursor(cursor);
         response.widget_info(|| WidgetInfo::labeled(Role::Splitter, true, "Resize panes"));
-        if let Some(split) = &mut self.split {
+        if let Some(split) = self.layout_mut() {
             if response.double_clicked() {
                 split.ratio = 0.5;
             } else if response.dragged()
@@ -457,7 +514,7 @@ impl App {
     }
 
     /// Starts a soft movement for each step of the mouse wheel.
-    fn read_wheel(&mut self, ui: &Ui, row_height: f32, active: bool) {
+    pub(super) fn read_wheel(&mut self, ui: &Ui, row_height: f32, active: bool) {
         let step = self.motion.lines * row_height;
         let glide = if active {
             &mut self.glide
@@ -507,7 +564,7 @@ impl App {
     fn editor(&mut self, ui: &mut Ui, p: &Palette, index: usize) {
         let rect = ui.max_rect();
         let active = index == self.active;
-        let split = self.split.filter(|_| !self.zen);
+        let split = self.layout().filter(|_| !self.zen);
         if ui.rect_contains_pointer(rect) {
             // Ctrl+scroll. Softened, so one notch is a small step.
             let zoom = ui.input(|i| i.zoom_delta()).powf(0.4);
@@ -555,6 +612,23 @@ impl App {
         if glide.is_active() {
             ui.ctx().request_repaint();
         }
+
+        let time = ui.input(|i| i.time);
+        // The versions next to it, if they are compared with this text.
+        let mut versions = self.versions.as_mut().filter(|_| active && !self.zen);
+        if let Some(pane) = &mut versions
+            && !has_dialog
+        {
+            let is_key = |e: &egui::Event| matches!(e, egui::Event::Key { .. });
+            let keys = typed || ui.input(|i| i.events.iter().any(is_key));
+            if keys || scroll != 0.0 || history::is_scrolled(ui, rect) {
+                pane.leader = Leader::Note;
+            }
+        }
+
+        let follows = versions
+            .as_ref()
+            .is_some_and(|pane| pane.leader == Leader::Version);
 
         // In zen mode, the sheet fills the window, so there is no edge to look at.
         let (paper, radius) = if self.zen {
@@ -642,6 +716,7 @@ impl App {
             ScrollArea::new([!wrap, true])
                 .id_salt(id)
                 .auto_shrink(false)
+                .animated(!follows)
                 .show(ui, |ui| {
                     if scroll != 0.0 {
                         let now = egui::style::ScrollAnimation::none();
@@ -662,7 +737,14 @@ impl App {
                             }
                             let search = search_open.then_some(&*search);
                             let results = result_gaps(ui.ctx(), text, &layout_font, wrap_width);
-                            let mut job = highlight(text, search, &results, &layout_font, p);
+                            let changes = versions.as_mut().and_then(|pane| {
+                                let comparison = pane.comparison()?;
+                                comparison.follow(text, time);
+                                Some(comparison.diff.changes.as_slice())
+                            });
+                            let changes = changes.unwrap_or_default();
+                            let mut job =
+                                highlight(text, search, &results, changes, &layout_font, p);
                             job.wrap.max_width = if wrap { wrap_width } else { f32::INFINITY };
                             ui.fonts_mut(|f| f.layout_job(job))
                         };
@@ -703,8 +785,20 @@ impl App {
                             output.cursor_range = Some(range);
                         }
                         let to_screen = output.galley_pos.to_vec2();
-                        // With Ctrl, a click on a link opens the note.
-                        if ui.input(|i| i.modifiers.command)
+                        if let Some(pane) = &mut versions {
+                            if let Some(comparison) = pane.comparison() {
+                                comparison.follow(&doc.text, time);
+                                let (galley, at) = (&output.galley, output.galley_pos);
+                                let diff = &comparison.diff;
+                                history::paint_removed(ui, p, galley, at, &doc.text, diff);
+                            }
+                            let size = output.response.rect.size();
+                            let text_rect = Rect::from_min_size(output.galley_pos, size);
+                            pane.sync(ui, area, &output.galley, text_rect, &doc.text);
+                        }
+                        // With Ctrl, a click on a link opens the note or image. Without, images
+                        // get a preview.
+                        if !has_dialog
                             && (output.response.hovered() || output.response.clicked())
                             && let Some(mouse) = output
                                 .response
@@ -713,9 +807,33 @@ impl App {
                             && let Some(link) =
                                 link_at(&doc.text, &output.galley, (mouse - to_screen).to_vec2())
                         {
-                            ui.set_cursor_icon(egui::CursorIcon::PointingHand);
-                            if output.response.clicked() {
-                                self.clicked_link = Some((doc.id, doc.text[link].to_owned()));
+                            let start = cursor_at(&doc.text, link.start);
+                            let link = &doc.text[link];
+                            if ui.input(|i| i.modifiers.command) {
+                                ui.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                if output.response.clicked() {
+                                    self.clicked_link = Some((doc.id, link.to_owned()));
+                                }
+                            }
+                            if image::is_image(link) {
+                                let start = output.galley.pos_from_cursor(start);
+                                let y = mouse.y - to_screen.y;
+                                // The link may have started in the row above.
+                                let row = output.galley.rows.iter().find(|r| y < r.max_y());
+                                let row = row.map_or(start, |row| {
+                                    let same = start.y_range().contains(row.rect().center().y);
+                                    let left = if same {
+                                        start.left()
+                                    } else {
+                                        row.rect().left()
+                                    };
+                                    row.rect().with_min_x(left)
+                                });
+                                self.hovered = Some(Hovered {
+                                    doc: doc.id,
+                                    link: link.to_owned(),
+                                    row: row.translate(to_screen),
+                                });
                             }
                         }
                         if active
@@ -725,6 +843,13 @@ impl App {
                         {
                             let start = cursor_at(&doc.text, found.start);
                             let rect = output.galley.pos_from_cursor(start);
+                            ui.scroll_to_rect(rect.translate(to_screen), Some(Align::Center));
+                        }
+                        if active
+                            && std::mem::take(&mut self.scroll_to_change)
+                            && let Some(range) = output.cursor_range
+                        {
+                            let rect = output.galley.pos_from_cursor(range.primary);
                             ui.scroll_to_rect(rect.translate(to_screen), Some(Align::Center));
                         }
                         if active && std::mem::take(&mut self.scroll_to_end) {
@@ -1086,7 +1211,7 @@ impl App {
         ui.horizontal(|ui| {
             let menu = UiButton::icon(icon::MENU, "Menu").show(ui, p);
             Popup::menu(&menu)
-                .width(270.0)
+                .width(250.0)
                 .show(|ui| self.menu(ui, p, commands));
             self.words(ui, p, now);
 
@@ -1329,61 +1454,79 @@ impl App {
             });
     }
 
+    /// What is used most is here. The rest is in two menus of its own.
     fn menu(&mut self, ui: &mut Ui, p: &Palette, commands: &mut Vec<Command>) {
         ui.spacing_mut().item_spacing.y = 2.0;
-        let close = Command::CloseTab(self.docs[self.active].id);
-        for (symbol, label, shortcut, command) in [
-            (icon::NEW, "New", "Ctrl+N", Command::New),
-            (icon::OPEN, "Open…", "Ctrl+O", Command::Open),
-            (icon::SAVE, "Save", "Ctrl+S", Command::Save),
-            (icon::SAVE_AS, "Save as…", "Ctrl+Shift+S", Command::SaveAs),
-            (icon::RENAME, "Rename…", "", Command::Rename),
-            (icon::CLOSE, "Close tab", "Ctrl+W", close),
-        ] {
-            if menu_item(ui, p, symbol, label, shortcut).clicked() {
-                commands.push(command);
+        let mut items = |ui: &mut Ui, items: &[(char, &str, &str, Command)]| {
+            for (symbol, label, shortcut, command) in items {
+                if menu_item(ui, p, *symbol, label, shortcut).clicked() {
+                    commands.push(*command);
+                }
             }
-        }
+        };
+        items(
+            ui,
+            &[
+                (icon::NEW, "New", "Ctrl+N", Command::New),
+                (icon::OPEN, "Open…", "Ctrl+O", Command::Open),
+                (icon::SAVE, "Save", "Ctrl+S", Command::Save),
+                (icon::SAVE_AS, "Save as…", "Ctrl+Shift+S", Command::SaveAs),
+                (icon::RENAME, "Rename…", "", Command::Rename),
+                (icon::ZIP, "Zip it…", "", Command::Zip),
+            ],
+        );
         ui.separator();
-        if menu_item(ui, p, icon::SEARCH, "Find and replace", "Ctrl+F").clicked() {
-            commands.push(Command::OpenSearch);
-        }
-        if menu_item(ui, p, icon::CALC, "Calculate", "F9 or Ctrl+Shift+C").clicked() {
-            commands.push(Command::Calc);
-        }
-        if menu_item(ui, p, icon::CLEAR, "Clear results", "").clicked() {
-            commands.push(Command::ClearResults);
-        }
-        if menu_item(ui, p, icon::FOLDER, "File tree", "Ctrl+E").clicked() {
-            commands.push(Command::ToggleTree);
-        }
-        for (symbol, label, shortcut, direction) in [
+        items(
+            ui,
+            &[
+                (
+                    icon::SEARCH,
+                    "Find and replace",
+                    "Ctrl+F",
+                    Command::OpenSearch,
+                ),
+                (icon::HISTORY, "Versions", "F6", Command::ToggleVersions),
+                (icon::CALC, "Calculate", "F9", Command::Calc),
+                (icon::CLEAR, "Clear results", "", Command::ClearResults),
+            ],
+        );
+        ui.separator();
+        let split_label = |direction, label| {
+            let on = self.split.is_some_and(|s| s.direction == direction);
+            if on { "Close split view" } else { label }
+        };
+        let (beside, below) = (Direction::SideBySide, Direction::Stacked);
+        let views = [
+            (icon::FOLDER, "File tree", "Ctrl+E", Command::ToggleTree),
             (
                 icon::SIDE_BY_SIDE,
-                "Side by side",
+                split_label(beside, "Side by side"),
                 "Alt+V",
-                Direction::SideBySide,
+                Command::ToggleSplit(beside),
             ),
-            (icon::STACKED, "Stacked", "Alt+H", Direction::Stacked),
-        ] {
-            let on = self.split.is_some_and(|s| s.direction == direction);
-            let label = if on { "Close split view" } else { label };
-            if menu_item(ui, p, symbol, label, shortcut).clicked() {
-                commands.push(Command::ToggleSplit(direction));
+            (
+                icon::STACKED,
+                split_label(below, "Stacked"),
+                "Alt+H",
+                Command::ToggleSplit(below),
+            ),
+            (
+                icon::FULL_SCREEN,
+                "Full screen",
+                "F11",
+                Command::ToggleFullscreen,
+            ),
+            (icon::ZEN, "Zen mode", "F12", Command::ToggleZen),
+        ];
+        sub_menu(ui, p, icon::VIEW, "View", |ui| items(ui, &views));
+        sub_menu(ui, p, icon::SETTINGS, "Settings", |ui| {
+            if menu_item(ui, p, icon::APPEARANCE, "Appearance…", "").clicked() {
+                self.appearance_open = true;
             }
-        }
-        if menu_item(ui, p, icon::APPEARANCE, "Appearance…", "").clicked() {
-            self.appearance_open = true;
-        }
-        if menu_item(ui, p, icon::MOTION, "Motion…", "").clicked() {
-            self.motion_open = true;
-        }
-        if menu_item(ui, p, icon::FULL_SCREEN, "Full screen", "F11").clicked() {
-            commands.push(Command::ToggleFullscreen);
-        }
-        if menu_item(ui, p, icon::ZEN, "Zen mode", "F12 or Ctrl+Shift+Z").clicked() {
-            commands.push(Command::ToggleZen);
-        }
+            if menu_item(ui, p, icon::MOTION, "Motion…", "").clicked() {
+                self.motion_open = true;
+            }
+        });
     }
 
     fn tab_bar(&mut self, ui: &mut Ui, p: &Palette, commands: &mut Vec<Command>) {
@@ -1628,6 +1771,28 @@ impl App {
         ];
         // The first button is the main one.
         let (title, message, buttons) = match dialog {
+            // They have their own.
+            Dialog::NameImage | Dialog::NameVersion | Dialog::Zip => return None,
+            Dialog::DeleteVersion(id) => (
+                "Delete this version?",
+                format!(
+                    "{} is deleted for good. The note and other versions stay as they are.",
+                    self.version_name(*id)
+                ),
+                vec![("Delete", Answer::Discard), ("Cancel", Answer::Cancel)],
+            ),
+            Dialog::ContinueFrom(id) => (
+                "Keep the text you have now?",
+                format!(
+                    "{} replaces the text of the note, which is not saved as a version yet.",
+                    self.version_name(*id)
+                ),
+                vec![
+                    ("Save version first", Answer::Save),
+                    ("Replace", Answer::Discard),
+                    ("Cancel", Answer::Cancel),
+                ],
+            ),
             Dialog::Error(message) => (
                 "Something went wrong",
                 message.clone(),
@@ -1676,35 +1841,48 @@ impl App {
             ),
         };
         let mut answer = None;
-        let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(20));
-        let modal = egui::Modal::new(Id::unique("dialog"))
-            .frame(frame)
-            .show(ctx, |ui| {
-                ui.set_width(380.0);
-                let font = fonts::semibold(ui.ctx(), 18.0);
-                ui.label(RichText::new(title).font(font));
-                // Calc can have many errors, and the buttons have to stay on screen.
-                ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                    ui.label(RichText::new(message).color(p.muted));
-                });
-                ui.add_space(10.0);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (i, (text, value)) in buttons.into_iter().enumerate() {
-                        let mut button = UiButton::text(text).min_width(84.0);
-                        if i == 0 {
-                            button = button.accent();
-                        }
-                        if button.show(ui, p).clicked() {
-                            answer = Some(value);
-                        }
-                    }
-                });
+        let modal = modal(ctx).show(ctx, |ui| {
+            dialog_title(ui, title);
+            // Calc can have many errors, and the buttons have to stay on screen.
+            ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                ui.label(RichText::new(message).color(p.muted));
             });
+            answer = dialog_buttons(ui, p, buttons);
+        });
         if answer.is_none() && modal.should_close() {
             answer = Some(Answer::Cancel);
         }
         answer
     }
+}
+
+pub(super) fn modal(ctx: &egui::Context) -> egui::Modal {
+    let frame = Frame::window(&ctx.global_style()).inner_margin(Margin::same(20));
+    egui::Modal::new(Id::unique("dialog")).frame(frame)
+}
+
+pub(super) fn dialog_title(ui: &mut Ui, title: &str) {
+    ui.set_width(380.0);
+    let font = fonts::semibold(ui.ctx(), 18.0);
+    ui.label(RichText::new(title).font(font));
+}
+
+/// The buttons of a dialog, from right to left. The first one is the main one.
+pub(super) fn dialog_buttons<T>(ui: &mut Ui, p: &Palette, buttons: Vec<(&str, T)>) -> Option<T> {
+    let mut answer = None;
+    ui.add_space(10.0);
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        for (i, (text, value)) in buttons.into_iter().enumerate() {
+            let mut button = UiButton::text(text).min_width(84.0);
+            if i == 0 {
+                button = button.accent();
+            }
+            if button.show(ui, p).clicked() {
+                answer = Some(value);
+            }
+        }
+    });
+    answer
 }
 
 /// Windows also types the letter of a shortcut with Alt. This removes it, so that it doesn't
@@ -2018,17 +2196,19 @@ fn keys_at_result(ui: &Ui, id: Id, text: &str) {
     state.store(ui.ctx(), id);
 }
 
-/// Colours links, and marks what is searched for. `results` are places with space before them.
+/// Colours links, and marks what is searched for. `results` are places with space before them,
+/// and `changes` are what is new compared with a version.
 pub(super) fn highlight(
     text: &str,
     search: Option<&Search>,
     results: &[(usize, f32)],
+    changes: &[Change],
     font: &FontId,
     p: &Palette,
 ) -> LayoutJob {
     /// Keeps typing fast when nearly everything matches.
     const MAX_HIGHLIGHTS: usize = 5000;
-    let mut links = links::find(text).peekable();
+    let mut links = links::find_all(text).peekable();
     let mut results = results.iter().peekable();
     let matches = search.map_or(&[][..], Search::matches);
     let current = search.map_or(0, Search::current);
@@ -2038,7 +2218,15 @@ pub(super) fn highlight(
         .skip(current.saturating_sub(MAX_HIGHLIGHTS / 2))
         .take(MAX_HIGHLIGHTS)
         .peekable();
-    let is_plain = links.peek().is_none() && found.peek().is_none() && results.peek().is_none();
+    let mut changes = changes
+        .iter()
+        .map(|c| &c.new)
+        .filter(|new| !new.is_empty())
+        .peekable();
+    let is_plain = changes.peek().is_none()
+        && links.peek().is_none()
+        && found.peek().is_none()
+        && results.peek().is_none();
     if text.is_empty() || is_plain {
         return LayoutJob::simple(text.to_owned(), font.clone(), p.text, 0.0);
     }
@@ -2048,6 +2236,7 @@ pub(super) fn highlight(
     while done < text.len() {
         while links.next_if(|link| link.end <= done).is_some() {}
         while found.next_if(|(_, found)| found.end <= done).is_some() {}
+        while changes.next_if(|new| new.end <= done).is_some() {}
         let mut format = TextFormat::simple(font.clone(), p.text);
         let mut end = text.len();
         if let Some(link) = links.peek() {
@@ -2056,6 +2245,14 @@ pub(super) fn highlight(
                 end = end.min(link.end);
             } else {
                 end = end.min(link.start);
+            }
+        }
+        if let Some(new) = changes.peek() {
+            if new.start <= done {
+                format.background = p.added;
+                end = end.min(new.end);
+            } else {
+                end = end.min(new.start);
             }
         }
         if let Some((i, found)) = found.peek() {
@@ -2097,7 +2294,7 @@ fn link_at(text: &str, galley: &Galley, mouse: egui::Vec2) -> Option<std::ops::R
             let nearest = glyphs.min_by(|a, b| a.1.total_cmp(&b.1));
             let (column, _) = nearest.filter(|(_, distance)| *distance < 1.0)?;
             let at = byte_offset(text, CCursor::new(characters + column));
-            return links::find(text)
+            return links::find_all(text)
                 .take_while(|link| link.start <= at)
                 .find(|link| link.contains(&at));
         }

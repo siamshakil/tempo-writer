@@ -1,7 +1,10 @@
 //! The app's state and what its commands do. How it looks is in `view`.
 
+mod history;
+mod image;
 mod suggest;
 mod view;
+mod zipping;
 
 #[cfg(test)]
 mod tests;
@@ -22,7 +25,12 @@ use eframe::egui::{
     util::undoer::{Settings, Undoer},
 };
 
-use self::suggest::Suggestions;
+use self::{
+    history::{NamingVersion, VersionsPane},
+    image::{Hovered, ImagePane, Pasted, Preview},
+    suggest::Suggestions,
+    zipping::Zipping,
+};
 use crate::{
     calc,
     cursor::Cursor,
@@ -30,6 +38,7 @@ use crate::{
     fonts::{self, SystemFonts},
     links::{self, Finder, LinkError},
     motion::Motion,
+    picture::Pictures,
     recovery::{LeftBehind, Recovery},
     scroll::Glide,
     search::Search,
@@ -37,6 +46,7 @@ use crate::{
     theme::Theme,
     timer::{Timer, format_gap},
     tree::Tree,
+    versions,
 };
 
 const FONT_SIZES: RangeInclusive<f32> = 10.0..=72.0;
@@ -84,6 +94,8 @@ enum Command {
     Calc,
     /// Removes what Calc has written.
     ClearResults,
+    /// Puts the note and the files it needs into a zip file.
+    Zip,
     /// Edits the active tab's name.
     Rename,
     ToggleFullscreen,
@@ -94,6 +106,10 @@ enum Command {
     ToggleSplit(Direction),
     /// Shows or hides the file tree.
     ToggleTree,
+    /// Shows or hides the versions of the note.
+    ToggleVersions,
+    NextChange,
+    PreviousChange,
     OpenSearch,
     CloseSearch,
     FindNext,
@@ -104,7 +120,7 @@ enum Command {
 }
 
 /// Checked in order, so shortcuts with Shift must come before those without.
-const SHORTCUTS: [(Modifiers, Key, Command); 25] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 28] = [
     (CTRL_SHIFT, Key::S, Command::SaveAs),
     (Modifiers::COMMAND, Key::S, Command::Save),
     (Modifiers::COMMAND, Key::N, Command::New),
@@ -120,6 +136,9 @@ const SHORTCUTS: [(Modifiers, Key, Command); 25] = [
     (CTRL_SHIFT, Key::Z, Command::ToggleZen),
     (Modifiers::COMMAND, Key::P, Command::LogTime),
     (Modifiers::COMMAND, Key::Semicolon, Command::InsertDate),
+    (Modifiers::NONE, Key::F6, Command::ToggleVersions),
+    (Modifiers::SHIFT, Key::F8, Command::PreviousChange),
+    (Modifiers::NONE, Key::F8, Command::NextChange),
     (Modifiers::NONE, Key::F9, Command::Calc),
     (CTRL_SHIFT, Key::C, Command::Calc),
     (
@@ -172,6 +191,15 @@ enum Dialog {
     },
     /// Text was brought back after a crash. Holds the number of documents.
     Recovered(usize),
+    /// Asks for the name of `App::pasted`.
+    NameImage,
+    /// Asks for the name of `App::naming_version`.
+    NameVersion,
+    /// Asks what to put in with `App::zipping`.
+    Zip,
+    DeleteVersion(u32),
+    /// The note's text is in no version, and another one is about to replace it.
+    ContinueFrom(u32),
     Error(String),
 }
 
@@ -239,6 +267,20 @@ pub struct App {
     /// A link to follow, and the document it is in.
     clicked_link: Option<(u64, String)>,
     suggestions: Option<Suggestions>,
+    pictures: Pictures,
+    /// A pasted image that has no name yet.
+    pasted: Option<Pasted>,
+    /// Shown next to the active document. In split view, it covers the other one.
+    image: Option<ImagePane>,
+    /// The versions of the active note, in the same place as an image. Never both.
+    versions: Option<VersionsPane>,
+    naming_version: Option<NamingVersion>,
+    zipping: Option<Zipping>,
+    /// The image link under the mouse, while drawing.
+    hovered: Option<Hovered>,
+    preview: Option<Preview>,
+    /// No preview until the mouse moves again.
+    preview_waits: bool,
     tree: Tree,
     tree_open: bool,
     /// Moves the keyboard to the tree.
@@ -275,6 +317,8 @@ pub struct App {
     focus_editor: bool,
     scroll_to_end: bool,
     scroll_to_cursor: bool,
+    /// Puts the cursor in the middle.
+    scroll_to_change: bool,
     /// Movement of the text by the mouse wheel.
     glide: Glide,
     /// The same in the other pane.
@@ -323,6 +367,15 @@ impl App {
             uncalculated: Vec::new(),
             clicked_link: None,
             suggestions: None,
+            pictures: Pictures::default(),
+            pasted: None,
+            image: None,
+            versions: None,
+            naming_version: None,
+            zipping: None,
+            hovered: None,
+            preview: None,
+            preview_waits: false,
             tree: Tree::default(),
             tree_open: false,
             focus_tree: false,
@@ -361,6 +414,7 @@ impl App {
             focus_editor: true,
             scroll_to_end: false,
             scroll_to_cursor: false,
+            scroll_to_change: false,
             glide: Glide::default(),
             other_glide: Glide::default(),
             cursor: Cursor::default(),
@@ -480,8 +534,11 @@ impl App {
             && split.other == self.docs[index].id
         {
             split.other = self.docs[self.active].id;
-            split.second = !split.second;
-            std::mem::swap(&mut self.glide, &mut self.other_glide);
+            // A side pane stays where it is, and the documents change places behind it.
+            if self.image.is_none() && self.versions.is_none() {
+                split.second = !split.second;
+                std::mem::swap(&mut self.glide, &mut self.other_glide);
+            }
         }
         self.active = index;
         self.glide.stop();
@@ -615,6 +672,17 @@ impl App {
     }
 
     fn toggle_split(&mut self, direction: Direction) {
+        if self.has_side_pane()
+            && let Some(layout) = self.layout_mut()
+        {
+            // The same for a side pane: it moves, or closes.
+            if layout.direction == direction {
+                self.close_side_pane();
+            } else {
+                layout.direction = direction;
+            }
+            return;
+        }
         match &mut self.split {
             Some(split) if split.direction == direction => self.split = None,
             Some(split) => split.direction = direction,
@@ -712,6 +780,7 @@ impl App {
                 };
                 self.notice = Some((notice.into(), now));
             }
+            Command::Zip => self.ask_to_zip(now),
             Command::Rename => {
                 let doc = &self.docs[self.active];
                 self.rename = Some(Rename {
@@ -746,6 +815,9 @@ impl App {
                 self.focus_editor = !self.tree_open;
                 self.tree.forget();
             }
+            Command::ToggleVersions => self.toggle_versions(now),
+            Command::NextChange => self.go_to_change(ctx, true, now),
+            Command::PreviousChange => self.go_to_change(ctx, false, now),
             Command::OpenSearch => self.open_search(ctx),
             Command::CloseSearch => {
                 self.search_open = false;
@@ -812,12 +884,20 @@ impl App {
             return;
         };
         self.tree.refresh();
-        if let Some(doc) = self.docs.iter_mut().find(|d| d.id == rename.id)
-            && let Err(e) = doc.rename(&rename.text)
-        {
+        let Some(doc) = self.docs.iter_mut().find(|d| d.id == rename.id) else {
+            return;
+        };
+        let old = doc.path.clone();
+        if let Err(e) = doc.rename(&rename.text) {
             self.dialog = Some(Dialog::Error(format!(
                 "Could not rename {}:\n{e}",
                 doc.name()
+            )));
+        } else if let (Some(old), Some(new)) = (old, &doc.path)
+            && let Err(e) = versions::note_renamed(&old, new)
+        {
+            self.dialog = Some(Dialog::Error(format!(
+                "The note was renamed, but its versions still have the old name:\n{e}"
             )));
         }
     }
@@ -870,6 +950,16 @@ impl App {
         });
     }
 
+    /// The notes whose values a document needs, directly or through others.
+    fn notes_for_calc(&mut self, index: usize) -> Vec<PathBuf> {
+        let own = self.docs[index].path.clone();
+        let (_, paths) = self.outcome_of(index);
+        paths
+            .into_iter()
+            .filter(|p| Some(p) != own.as_ref())
+            .collect()
+    }
+
     /// Calculates a document and writes the results into it. Returns what was done and whether
     /// anything changed, or all errors, in which case nothing is written.
     fn calculate(
@@ -877,9 +967,17 @@ impl App {
         ctx: &egui::Context,
         index: usize,
     ) -> Result<(calc::Outcome, bool), Vec<String>> {
+        let outcome = self.outcome_of(index).0?;
+        self.apply_edits(ctx, index, &outcome.edits);
+        let changed = !outcome.edits.is_empty();
+        Ok((outcome, changed))
+    }
+
+    /// Calculates a document without changing it. Also returns all files that were used.
+    fn outcome_of(&mut self, index: usize) -> (Result<calc::Outcome, Vec<String>>, Vec<PathBuf>) {
         let doc = &self.docs[index];
         if !calc::is_needed(&doc.text) {
-            return Ok((calc::Outcome::default(), false));
+            return (Ok(calc::Outcome::default()), Vec::new());
         }
         // The same note always gets the same key, however it is linked to.
         let key_of = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
@@ -901,10 +999,8 @@ impl App {
             paths.insert(key.clone(), Some(path));
             Ok((key, text))
         };
-        let outcome = calc::calculate(&key, &doc.text, &mut fetch)?;
-        self.apply_edits(ctx, index, &outcome.edits);
-        let changed = !outcome.edits.is_empty();
-        Ok((outcome, changed))
+        let outcome = calc::calculate(&key, &doc.text, &mut fetch);
+        (outcome, paths.into_values().flatten().collect())
     }
 
     fn calculate_active(&mut self, ctx: &egui::Context, now: Instant) {
@@ -963,6 +1059,10 @@ impl App {
 
     /// Opens the note a link leads to, or goes to its tab.
     fn follow(&mut self, id: u64, link: &str, now: Instant) {
+        if image::is_image(link) {
+            self.open_image(id, link, now);
+            return;
+        }
         // Without a name, it is a heading in the same note.
         let doc = self.docs.iter().find(|d| d.id == id);
         let Some(doc) = doc.filter(|_| !links::target(link).is_empty()) else {
@@ -1084,6 +1184,9 @@ impl App {
         let index_of = |app: &Self, id| app.docs.iter().position(|d| d.id == id);
         match dialog {
             Dialog::Error(_) | Dialog::Recovered(_) => {}
+            Dialog::NameImage | Dialog::NameVersion | Dialog::Zip => {}
+            Dialog::DeleteVersion(id) => self.delete_version(id),
+            Dialog::ContinueFrom(id) => self.answer_continue(ctx, id, answer == Answer::Save),
             Dialog::CloseTab(id) => {
                 let done = answer == Answer::Discard
                     || index_of(self, id)

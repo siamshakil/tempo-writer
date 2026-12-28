@@ -14,6 +14,48 @@ pub fn beep() {
     }
 }
 
+/// Opens a file in the program Windows uses for it. Returns false if that failed.
+#[cfg(windows)]
+pub fn open_file(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt as _;
+    use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let none = std::ptr::null();
+    // SAFETY: the name is null-terminated and outlives the call, and the rest may be null.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            none,
+            file.as_ptr(),
+            none,
+            none,
+            SW_SHOWNORMAL,
+        )
+    };
+    result as usize > 32 // Smaller numbers are errors.
+}
+
+#[cfg(not(windows))]
+pub fn open_file(_path: &Path) -> bool {
+    false
+}
+
+/// Opens the folder of a file, with the file selected.
+pub fn show_in_folder(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        // Explorer needs the quotes at just this place.
+        let argument = format!("/select,\"{}\"", path.display());
+        let _ = std::process::Command::new("explorer.exe")
+            .raw_arg(argument)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    let _ = path;
+}
+
 /// Gives a file another name in the same folder. Never replaces another file, unlike the
 /// standard library's rename.
 #[cfg(windows)]

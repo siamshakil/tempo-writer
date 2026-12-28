@@ -2,12 +2,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod bundle;
 mod calc;
 mod cursor;
+mod diff;
 mod document;
 mod fonts;
 mod links;
 mod motion;
+mod picture;
 mod recovery;
 mod scroll;
 mod search;
@@ -16,6 +19,7 @@ mod theme;
 mod timer;
 mod title_bar;
 mod tree;
+mod versions;
 mod widgets;
 
 use eframe::egui;

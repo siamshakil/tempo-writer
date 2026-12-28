@@ -34,6 +34,12 @@ pub mod icon {
     pub const RENAME: char = '\u{e8ac}';
     pub const CLEAR: char = '\u{e75c}';
     pub const CALC: char = '\u{e8ef}';
+    pub const OPEN_WITH: char = '\u{e8a7}';
+    pub const ZIP: char = '\u{f012}';
+    pub const VIEW: char = '\u{e7f4}';
+    pub const SETTINGS: char = '\u{e713}';
+    pub const HISTORY: char = '\u{e81c}';
+    pub const DELETE: char = '\u{e74d}';
     pub const COPY: char = '\u{e8c8}';
 }
 
@@ -52,6 +58,7 @@ pub struct UiButton<'a> {
     icon_after: bool,
     accent: bool,
     selected: bool,
+    outlined: bool,
     min_width: f32,
     height: f32,
 }
@@ -65,6 +72,7 @@ impl<'a> UiButton<'a> {
             icon_after: false,
             accent: false,
             selected: false,
+            outlined: false,
             min_width: 0.0,
             height: HEIGHT,
         }
@@ -102,6 +110,12 @@ impl<'a> UiButton<'a> {
 
     pub fn selected(mut self, selected: bool) -> Self {
         self.selected = selected;
+        self
+    }
+
+    /// For buttons between other text, where they would look like more of it.
+    pub fn outlined(mut self) -> Self {
+        self.outlined = true;
         self
     }
 
@@ -157,6 +171,12 @@ impl<'a> UiButton<'a> {
             Color32::TRANSPARENT
         };
         paint_back(ui, p, &response, fill);
+        if self.outlined && !filled {
+            let line = Stroke::new(1.0, p.muted.gamma_multiply(0.55));
+            let radius = CornerRadius::same(8);
+            ui.painter()
+                .rect_stroke(rect, radius, line, StrokeKind::Inside);
+        }
         let mut x = rect.center().x - content / 2.0;
         for galley in parts {
             let size = galley.size();
@@ -222,6 +242,30 @@ pub fn tomato_button(ui: &mut Ui, p: &Palette) -> Response {
 
 /// A line in a menu, with its shortcut on the right.
 pub fn menu_item(ui: &mut Ui, p: &Palette, icon: char, text: &str, shortcut: &str) -> Response {
+    let response = menu_row(ui, p, icon, text, shortcut);
+    if response.clicked() {
+        // Clicks from the keyboard don't close menus by themselves.
+        ui.close();
+    }
+    response
+}
+
+/// A line of a menu that opens another menu next to it.
+pub fn sub_menu(ui: &mut Ui, p: &Palette, icon: char, text: &str, content: impl FnOnce(&mut Ui)) {
+    let response = menu_row(ui, p, icon, text, "");
+    if let Some(font) = fonts::icons(ui.ctx(), 10.0) {
+        let at = pos2(response.rect.right() - 15.0, response.rect.center().y);
+        ui.painter()
+            .text(at, Align2::CENTER_CENTER, icon::RIGHT, font, p.muted);
+    }
+    egui::containers::menu::SubMenu::new().show(ui, &response, |ui| {
+        ui.set_width(230.0);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        content(ui);
+    });
+}
+
+fn menu_row(ui: &mut Ui, p: &Palette, icon: char, text: &str, shortcut: &str) -> Response {
     let size = vec2(ui.available_width(), 29.0);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     response.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
@@ -237,10 +281,6 @@ pub fn menu_item(ui: &mut Ui, p: &Palette, icon: char, text: &str, shortcut: &st
     painter.text(at, Align2::LEFT_CENTER, text, font.clone(), p.text);
     let at = pos2(rect.right() - 10.0, y);
     painter.text(at, Align2::RIGHT_CENTER, shortcut, font, p.muted);
-    if response.clicked() {
-        // Clicks from the keyboard don't close menus by themselves.
-        ui.close();
-    }
     response
 }
 

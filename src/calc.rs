@@ -317,6 +317,8 @@ pub struct Typing {
     pub ending: &'static str,
     /// The variable that this line defines, which can't be used in it.
     pub defines: Option<String>,
+    /// In a formula or after `{`, so only what has a value makes sense.
+    pub is_formula: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -385,6 +387,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
             range: line + start..at,
             ending,
             defines,
+            is_formula,
         });
     }
     let other = last.get(1).map(|link| link.as_str().to_owned());
@@ -404,6 +407,7 @@ pub fn typing_at(text: &str, at: usize) -> Option<Typing> {
         range: line + name_start..end,
         ending: if closed { "" } else { "}" },
         defines,
+        is_formula,
     })
 }
 

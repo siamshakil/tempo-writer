@@ -8,6 +8,8 @@ use super::{App, cursor_at, edit, read_text, tab_with};
 use crate::calc::{self, Wanted};
 
 const MAX_ITEMS: usize = 8;
+/// Images among notes.
+const MAX_IMAGES: usize = 3;
 
 pub struct Suggestions {
     /// The document they are for.
@@ -44,9 +46,25 @@ impl App {
                 let Some(path) = &doc.path else {
                     return; // Its links don't work yet.
                 };
-                let open = self.docs.iter().filter_map(|d| d.path.as_deref());
-                let notes = self.finder.search(path, typed, open, !was_open, MAX_ITEMS);
-                let items = notes.into_iter().map(|(link, folder)| Suggestion {
+                // "![[" is for images. A plain link can lead to both.
+                let embeds = doc.text[..typing.range.start].ends_with("![[");
+                let mut find = |images, limit| {
+                    let open = self.docs.iter().filter_map(|d| d.path.as_deref());
+                    self.finder
+                        .search(path, typed, images, open, !was_open, limit)
+                };
+                let images = match (typing.is_formula, embeds) {
+                    (true, _) => Vec::new(),
+                    (_, true) => find(true, MAX_ITEMS),
+                    _ => find(true, MAX_IMAGES),
+                };
+                let mut found = if embeds && !typing.is_formula {
+                    Vec::new()
+                } else {
+                    find(false, MAX_ITEMS - images.len())
+                };
+                found.extend(images);
+                let items = found.into_iter().map(|(link, folder)| Suggestion {
                     insert: format!("{link}{}", typing.ending),
                     label: link,
                     detail: folder,

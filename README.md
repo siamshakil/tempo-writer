@@ -1,6 +1,8 @@
 # TempoWriter
 
-Simple text editor with a live word count, writing timer, split view and zen mode. Built with Rust and egui.
+Simple text editor with a live word count, writing timer, split view, linked notes with calculations, image previews and note versions. Built with Rust and egui.
+
+New features are listed by date under [What was added, and when](#what-was-added-and-when).
 
 ![An outline on the left and a story draft on the right, with a regex search flipping the dialogue tags](docs/split-view-regex.png)
 
@@ -71,21 +73,54 @@ We need {var2 = 50} hours. The plate is {thk = 6} mm.
 
 TempoWriter shows the results in the table at the right edge of the text. You can also set a variable in the text itself, with `{set thk = 8}`. **Clear results** in the menu removes everything that was calculated. Notes are also calculated when they open. While you type, a box suggests variables and links. Ctrl+click on a `[[link]]` opens that note, and Ctrl+E shows the files around it. The [product document](PRD.md#38-calc-and-wikilinks) has all functions and rules.
 
+## Images next to your text
+
+Rest the mouse on a link such as `![[photo.png]]` for a preview, and click the preview to keep the image open next to your text, where you can zoom and move it. Paste a screenshot with Ctrl+V, give it a name, and it is saved in a folder next to the note.
+
+## Try different directions
+
+Press F6 and choose **Save version** to keep the note as it is now. Then rewrite it, go back with **Continue from here**, and try another way. Choose a version to compare it with your text word by word while you write. F8 goes to the next change.
+
+## Hand over a note with everything it needs
+
+**Zip it** in the menu puts a note into one zip file with its images, its linked notes and, if you want, its versions. The links still work after unzipping.
+
 ## More features
 
 - **No internet connection required:** nothing to sign in to, and your text stays on your computer.
 - **Timer:** count up or count down, with or without a set time when counting up.
 - **Word goal:** set a target, such as 250 words, and see your progress and words per minute.
 - **Rename:** double-click a tab to rename the note and its file.
-- **Images:** rest the mouse on `![[photo.png]]` for a preview, and click it to keep the image open next to your text. Paste a screenshot with Ctrl+V, and it is saved in a folder next to the note.
-- **Versions:** save a version of your note, try different directions from it, and compare them word by word while you write.
-- **Zip it:** put a note into one zip file with its images and linked notes. The links still work after unzipping.
 - **Zen mode:** nothing on screen but your text.
 - **Five themes:** Sky, Sunset, Jade, Dark and White, with any installed font.
 - **Crash recovery:** unsaved text is back at the next start.
 - **No installer:** one program file.
 
 It opens and saves `.txt` and `.md` files. Markdown is shown as plain text.
+
+## What was added, and when
+
+Oldest first. The [version history](PRD.md#9-version-history) in the product document has the details.
+
+| Date | Version | Added |
+|---|---|---|
+| 2026-12-22 | 0.2.0 | Tabs, word count and word goal, timer, find and replace, themes, font picker, crash recovery |
+| | 0.3.0 | Zen mode, line numbers, line wrapping on or off, smooth scrolling |
+| | 0.4.0 | Pomodoro, and countdowns you can type, such as `1m 30s` |
+| | 0.5.0 | Gliding cursor, and a Motion window to set it and the scrolling |
+| | 0.8.0 | Split view, Jade theme, Ctrl+P for Log time |
+| | 0.9.0 | Renaming tabs and their files, and the time since the last log |
+| 2026-12-26 | 0.9.1 | Calc: variables and formulas in notes, and links between notes |
+| | 0.9.2 | File tree, suggestions while typing, more Calc functions |
+| | 0.9.3 | Split view button in the title bar |
+| 2026-12-27 | 0.9.4 | Calc's results at the right edge of the text |
+| | 0.9.5 | Variables in the text with `{set name = value}` |
+| | 0.9.6 | Today's date with Ctrl+;, and Clear results for Calc |
+| 2026-12-28 | 0.9.7 | Image preview and image pane |
+| | 0.9.8 | Pasting images, and suggestions for image links |
+| | 0.9.9 | Choosing the name of a pasted image |
+| | 0.9.10 | Versions of a note, compared word by word |
+| | 0.9.12 | Zip it, and a menu grouped into View and Settings |
 
 ## Install
 

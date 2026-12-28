@@ -16,6 +16,8 @@ A simple text editor with a live word count, writing timer, split view and zen m
 
 Numbers in notes stay correct with Calc: a note defines a value once, calculates with it, and shows the result anywhere in the text or in other notes.
 
+A note can be worked on with what belongs to it: images are shown next to the text, versions keep different directions of a draft, and Zip it packs the note with its images and linked notes.
+
 ## 2. Goals
 
 - Keep the word count and timer in view while writing.
@@ -292,7 +294,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 - Markdown rendering and backlinks. Images are shown next to the text, not in it.
 - Images from the web, and SVG images.
 - Units, live recalculation and grid editing in Calc.
-- Rich text, images, printing or PDF export.
+- Rich text, printing or PDF export.
 
 ## 7. Technical overview
 
@@ -310,7 +312,7 @@ Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in
 | `src/app/tests.rs` | Interface tests |
 | `src/widgets.rs` | Buttons and other controls in the app's style |
 | `src/recovery.rs` | Recovery after a crash |
-| `src/sys.rs` | Windows functions: sound and swapping files |
+| `src/sys.rs` | Windows functions: sound, opening, renaming and swapping files, and showing a file in its folder |
 | `src/title_bar.rs` | Title bar and window resizing |
 | `src/document.rs` | Opening, saving and word count |
 | `src/timer.rs` | Timer |

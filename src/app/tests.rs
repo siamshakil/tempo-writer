@@ -159,6 +159,7 @@ fn themes_change_with_the_button_and_in_the_window() {
     for expected in [
         Theme::Sunset,
         Theme::Jade,
+        Theme::Sanguine,
         Theme::Dark,
         Theme::White,
         Theme::Sky,
@@ -462,9 +463,23 @@ fn ctrl_f_takes_a_new_selection_while_open() {
     }
     press(&mut h, Modifiers::COMMAND, Key::F);
     assert_eq!(h.state().search.query, "dog");
-    // From the search bar itself, it keeps the query.
+    // From the search bar itself, it closes the search, and opens it again with the query.
     press(&mut h, Modifiers::COMMAND, Key::F);
+    assert!(!h.state().search_open);
+    press(&mut h, Modifiers::COMMAND, Key::F);
+    assert!(h.state().search_open);
     assert_eq!(h.state().search.query, "dog");
+}
+
+#[test]
+fn the_window_can_be_pinned_and_put_back() {
+    let mut h = harness();
+    type_text(&mut h, "text");
+    click(&mut h, "Pin on top");
+    assert!(h.state().unpinned.is_some());
+    press(&mut h, Modifiers::ALT, Key::P);
+    assert!(h.state().unpinned.is_none());
+    assert_eq!(h.state().docs[0].text, "text");
 }
 
 #[test]

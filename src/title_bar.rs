@@ -16,10 +16,17 @@ pub enum Clicked {
     Theme,
     Calc,
     Split,
+    Pin,
 }
 
 /// Fills the available space. Returns which of the app's own buttons was clicked.
-pub fn show(ui: &mut Ui, title: &str, theme_name: &str, is_split: bool) -> Option<Clicked> {
+pub fn show(
+    ui: &mut Ui,
+    title: &str,
+    theme_name: &str,
+    is_split: bool,
+    is_pinned: bool,
+) -> Option<Clicked> {
     let rect = ui.max_rect();
     let maximized = is_maximized(ui);
 
@@ -76,6 +83,21 @@ pub fn show(ui: &mut Ui, title: &str, theme_name: &str, is_split: bool) -> Optio
         send(ui, ViewportCommand::Minimized(true));
     }
 
+    let (pin, stroke) = button(ui, next(), "Pin on top", false);
+    let symbol = if is_pinned { icon::UNPIN } else { icon::PIN };
+    let (symbol, font) = match fonts::icons(ui.ctx(), 14.0) {
+        Some(font) => (symbol, font),
+        None => ('^', FontId::proportional(18.0)),
+    };
+    let c = pin.rect.center();
+    ui.painter()
+        .text(c, Align2::CENTER_CENTER, symbol, font, stroke.color);
+    let pin = pin.on_hover_text(if is_pinned {
+        "Unpin (Alt+P)"
+    } else {
+        "Pin on top (Alt+P)"
+    });
+
     let (split, stroke) = button(ui, next(), "Split view", false);
     let area = Rect::from_center_size(split.rect.center(), vec2(14.0, 11.0));
     ui.painter().rect_stroke(area, 1.5, stroke, kind);
@@ -119,6 +141,8 @@ pub fn show(ui: &mut Ui, title: &str, theme_name: &str, is_split: bool) -> Optio
         Some(Clicked::Theme)
     } else if split.clicked() {
         Some(Clicked::Split)
+    } else if pin.clicked() {
+        Some(Clicked::Pin)
     } else {
         calc.clicked().then_some(Clicked::Calc)
     }

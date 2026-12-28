@@ -187,9 +187,16 @@ impl App {
 
     fn title_bar(&mut self, ui: &mut Ui, commands: &mut Vec<Command>) {
         let layout = self.layout();
-        match title_bar::show(ui, &self.title, self.theme.name(), layout.is_some()) {
+        match title_bar::show(
+            ui,
+            &self.title,
+            self.theme.name(),
+            layout.is_some(),
+            self.unpinned.is_some(),
+        ) {
             Some(title_bar::Clicked::Theme) => self.theme = self.theme.next(),
             Some(title_bar::Clicked::Calc) => commands.push(Command::Calc),
+            Some(title_bar::Clicked::Pin) => commands.push(Command::TogglePin),
             Some(title_bar::Clicked::Split) => {
                 // The same direction again closes it.
                 let direction = layout.map_or(Direction::SideBySide, |s| s.direction);
@@ -645,6 +652,9 @@ impl App {
         };
         if let Some(color) = p.paper {
             ui.painter().rect_filled(paper, radius, color);
+            if !self.zen {
+                paper_outline(ui, paper, p);
+            }
         }
 
         let doc = &mut self.docs[index];
@@ -1208,6 +1218,8 @@ impl App {
     }
 
     fn status_bar(&mut self, ui: &mut Ui, p: &Palette, now: Instant, commands: &mut Vec<Command>) {
+        // Only a pinned window can be this narrow.
+        let small = ui.available_width() < 700.0;
         ui.horizontal(|ui| {
             let menu = UiButton::icon(icon::MENU, "Menu").show(ui, p);
             Popup::menu(&menu)
@@ -1217,8 +1229,10 @@ impl App {
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                ui.label(RichText::new(clock()).color(p.muted));
-                ui.add_space(4.0);
+                if !small {
+                    ui.label(RichText::new(clock()).color(p.muted));
+                    ui.add_space(4.0);
+                }
                 let busy = self.timer.is_running() || self.timer.is_paused();
                 let tomato = ui.add_enabled_ui(!busy, |ui| tomato_button(ui, p)).inner;
                 let tomato = tomato
@@ -1227,7 +1241,12 @@ impl App {
                 if tomato.clicked() {
                     commands.push(Command::StartPomodoro);
                 }
-                let log = UiButton::text("Log time").with_icon(icon::FLAG).show(ui, p);
+                let log = if small {
+                    UiButton::icon(icon::FLAG, "Log time")
+                } else {
+                    UiButton::text("Log time").with_icon(icon::FLAG)
+                };
+                let log = log.show(ui, p);
                 if log
                     .on_hover_text("Add the timer's time at the end of the text, or the clock's time if no timer \
                          is in use (Ctrl+P)",
@@ -1236,7 +1255,9 @@ impl App {
                 {
                     commands.push(Command::LogTime);
                 }
-                self.timer_options(ui, p);
+                if !small {
+                    self.timer_options(ui, p);
+                }
                 let reset = UiButton::icon(icon::RESET, "Reset").show(ui, p);
                 if reset.on_hover_text("Reset the timer (Shift+F5)").clicked() {
                     commands.push(Command::ResetTimer);
@@ -1496,6 +1517,11 @@ impl App {
             if on { "Close split view" } else { label }
         };
         let (beside, below) = (Direction::SideBySide, Direction::Stacked);
+        let (pin_icon, pin_label) = if self.unpinned.is_some() {
+            (icon::UNPIN, "Unpin")
+        } else {
+            (icon::PIN, "Pin on top")
+        };
         let views = [
             (icon::FOLDER, "File tree", "Ctrl+E", Command::ToggleTree),
             (
@@ -1510,6 +1536,7 @@ impl App {
                 "Alt+H",
                 Command::ToggleSplit(below),
             ),
+            (pin_icon, pin_label, "Alt+P", Command::TogglePin),
             (
                 icon::FULL_SCREEN,
                 "Full screen",
@@ -2087,6 +2114,15 @@ fn speed_curve(ui: &mut Ui, p: &Palette, motion: &Motion) {
     painter.line(line, Stroke::new(2.0, p.accent));
 }
 
+/// A thin line around a sheet that is hard to tell from the background.
+pub(super) fn paper_outline(ui: &Ui, paper: Rect, p: &Palette) {
+    if p.outlined {
+        let stroke = egui::Stroke::new(1.0, p.border);
+        ui.painter()
+            .rect_stroke(paper, 14.0, stroke, egui::StrokeKind::Inside);
+    }
+}
+
 fn theme_preview(ui: &mut Ui, p: &Palette, theme: Theme, selected: bool) -> egui::Response {
     let colors = theme.palette();
     let (rect, response) = ui.allocate_exact_size(vec2(66.0, 72.0), Sense::click());
@@ -2232,6 +2268,7 @@ pub(super) fn highlight(
     }
     let mut job = LayoutJob::default();
     let mut done = 0;
+    let mut result_end = 0;
     // Each step goes to the next place where a link, a match or a result starts or ends.
     while done < text.len() {
         while links.next_if(|link| link.end <= done).is_some() {}
@@ -2270,6 +2307,13 @@ pub(super) fn highlight(
         let gap = results.next_if(|(start, _)| *start <= done);
         if let Some((start, _)) = results.peek() {
             end = end.min(*start);
+        }
+        if gap.is_some() {
+            result_end = text[done..].find('\n').map_or(text.len(), |i| done + i);
+        }
+        if done < result_end {
+            format.color = p.result;
+            end = end.min(result_end);
         }
         job.append(&text[done..end], gap.map_or(0.0, |(_, gap)| *gap), format);
         done = end;

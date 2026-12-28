@@ -62,7 +62,7 @@ A note can be worked on with what belongs to it: images are shown next to the te
 - Always off at start.
 
 ### 3.4 Find and replace
-- Opens as a bar docked below the title bar, filled in with the selected text. Pressing Ctrl+F again with other text selected searches for that.
+- Opens as a bar docked below the title bar, filled in with the selected text. Pressing Ctrl+F again closes it, or searches for other text if that is selected.
 - Matches are highlighted while typing, with the current one in a different colour, and counted ("2 of 12").
 - Three modes:
 
@@ -107,13 +107,14 @@ A note can be worked on with what belongs to it: images are shown next to the te
 
 ### 3.7 Appearance
 - Modern look: floating rounded bars, icons, soft shadows and the Windows interface font.
-- Five themes, switched with the sun button left of minimize, or in the Appearance window:
+- Six themes, switched with the sun button in the title bar, or in the Appearance window:
 
   | Theme | Background | Text |
   |---|---|---|
   | Sky | Light blue gradient | Near black |
   | Sunset | Night violet through rose and orange to gold | Warm white |
   | Jade | Charcoal green through emerald and jade to mint, with gold accents | Near white |
+  | Sanguine | Blood red from clotted to arterial, with a blue accent, golden Calc results and an outline around the sheet | Warm white |
   | Dark | Pure black | White |
   | White | Pure white | Black |
 
@@ -123,8 +124,9 @@ A note can be worked on with what belongs to it: images are shown next to the te
 - **Motion window**, in the menu under Settings: distance, duration, soft start and soft stop of scrolling, with a curve of the speed, and the cursor's glide time (0 turns it off). The text can be scrolled while it is open, to try the settings.
 - Theme, text size, line length, wrapping, line numbers and font are together in the Appearance window, in the menu under Settings.
 - Full screen, which hides the title bar.
+- **Pin on top** (Alt+P, or the button left of minimize) makes the window small and keeps it above all others. Its top right corner stays where it is. The clock and the timer's options are hidden while it is narrow. The same again puts the window back, and so does closing the app. Not possible in full screen.
 - **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
-- Own title bar and app icon. The title bar has buttons for Calc, the theme and split view. The last one opens two panes side by side, and closes split view in either direction.
+- Own title bar and app icon. The title bar has buttons for Calc, the theme, split view and pinning. The split view button opens two panes side by side, and closes split view in either direction.
 
 ### 3.8 Calc and wikilinks
 
@@ -246,7 +248,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Ctrl+Tab | Next tab, or the other pane in split view |
 | Ctrl+Shift+Tab | Previous tab |
 | Ctrl+Z / Ctrl+Y | Undo / redo |
-| Ctrl+F or Ctrl+H | Find and replace |
+| Ctrl+F or Ctrl+H | Find and replace, on or off |
 | Enter or F3 / Shift+Enter or Shift+F3 | Next / previous match |
 | Esc | Close the search bar, or else leave zen mode |
 | F5 / Shift+F5 | Start or pause / reset the timer |
@@ -262,6 +264,7 @@ Theme, font, text size, line length, wrapping, line numbers, motion, word goal, 
 | Ctrl+click | Open the note or image a link leads to |
 | Alt+V | Split view side by side, on or off |
 | Alt+H | Split view stacked, on or off |
+| Alt+P | Pin on top, on or off |
 | Ctrl+E | File tree on or off |
 | Alt+Z | Line wrapping on or off |
 | Ctrl+L | Line numbers on or off |

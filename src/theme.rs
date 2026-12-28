@@ -11,6 +11,7 @@ pub enum Theme {
     Sky,
     Sunset,
     Jade,
+    Sanguine,
     Dark,
     White,
 }
@@ -46,6 +47,10 @@ pub struct Palette {
     pub removed: Color32,
     /// Where something is gone.
     pub removed_line: Color32,
+    /// Calc's results at the right edge.
+    pub result: Color32,
+    /// Whether the sheet needs a line around it to stand out.
+    pub outlined: bool,
 }
 
 const SKY: [Color32; 4] = [
@@ -72,14 +77,31 @@ const JADE: [Color32; 5] = [
     Color32::from_rgb(126, 204, 176),
 ];
 
+/// Blood from clotted to arterial.
+const SANGUINE: [Color32; 5] = [
+    Color32::from_rgb(44, 5, 18),
+    Color32::from_rgb(82, 10, 28),
+    Color32::from_rgb(120, 10, 32),
+    Color32::from_rgb(180, 18, 42),
+    Color32::from_rgb(226, 58, 52),
+];
+
 impl Theme {
-    pub const ALL: [Self; 5] = [Self::Sky, Self::Sunset, Self::Jade, Self::Dark, Self::White];
+    pub const ALL: [Self; 6] = [
+        Self::Sky,
+        Self::Sunset,
+        Self::Jade,
+        Self::Sanguine,
+        Self::Dark,
+        Self::White,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::Sky => "Sky",
             Self::Sunset => "Sunset",
             Self::Jade => "Jade",
+            Self::Sanguine => "Sanguine",
             Self::Dark => "Dark",
             Self::White => "White",
         }
@@ -117,6 +139,8 @@ impl Theme {
                 added: rgb(176, 232, 190),
                 removed: rgb(255, 200, 196),
                 removed_line: rgb(208, 60, 50),
+                result: rgb(22, 28, 34),
+                outlined: false,
             },
             Self::Sunset => Palette {
                 dark: true,
@@ -137,6 +161,8 @@ impl Theme {
                 added: rgb(24, 96, 58),
                 removed: rgb(128, 40, 48),
                 removed_line: rgb(255, 110, 100),
+                result: rgb(255, 244, 232),
+                outlined: false,
             },
             // The accent is the gold of the veins in the stone.
             Self::Jade => Palette {
@@ -158,6 +184,31 @@ impl Theme {
                 added: rgb(24, 96, 58),
                 removed: rgb(128, 40, 48),
                 removed_line: rgb(255, 110, 100),
+                result: rgb(240, 250, 244),
+                outlined: false,
+            },
+            // The accent is the blue of a horseshoe crab's blood.
+            Self::Sanguine => Palette {
+                dark: true,
+                background: &SANGUINE,
+                paper: Some(rgba(22, 3, 8, 178)),
+                text: rgb(253, 238, 228),
+                muted: rgb(230, 191, 184),
+                surface: rgba(28, 4, 11, 204),
+                popup: rgb(46, 8, 19),
+                field: rgba(12, 1, 5, 130),
+                border: rgba(255, 138, 122, 56),
+                hover: rgba(255, 210, 200, 30),
+                accent: rgb(98, 210, 228),
+                on_accent: rgb(5, 34, 42),
+                alert: rgb(255, 198, 110),
+                found: rgb(29, 90, 104),
+                found_current: rgb(10, 112, 134),
+                added: rgb(24, 96, 58),
+                removed: rgb(168, 28, 56),
+                removed_line: rgb(255, 110, 100),
+                result: rgb(242, 193, 78),
+                outlined: true,
             },
             Self::Dark => Palette {
                 dark: true,
@@ -178,6 +229,8 @@ impl Theme {
                 added: rgb(24, 96, 58),
                 removed: rgb(128, 40, 48),
                 removed_line: rgb(255, 110, 100),
+                result: Color32::WHITE,
+                outlined: false,
             },
             Self::White => Palette {
                 dark: false,
@@ -198,6 +251,8 @@ impl Theme {
                 added: rgb(176, 232, 190),
                 removed: rgb(255, 200, 196),
                 removed_line: rgb(208, 60, 50),
+                result: Color32::BLACK,
+                outlined: false,
             },
         }
     }
@@ -351,6 +406,7 @@ mod tests {
             for back in p.background {
                 let paper = p.paper.map_or(*back, |paper| back.blend(paper));
                 check("text", p.text, paper);
+                check("results", p.result, paper);
                 check("line numbers", p.muted, paper);
                 let bar = back.blend(p.surface);
                 check("text on bar", p.text, bar);
@@ -373,6 +429,7 @@ mod tests {
         for expected in [
             Theme::Sunset,
             Theme::Jade,
+            Theme::Sanguine,
             Theme::Dark,
             Theme::White,
             Theme::Sky,

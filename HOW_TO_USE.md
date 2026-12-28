@@ -8,6 +8,7 @@ Everything TempoWriter can do, and how to do it. For a short overview, see the [
 - [Word count and goal](#word-count-and-goal)
 - [Timer, Log time and Pomodoro](#timer-log-time-and-pomodoro)
 - [Two notes at once](#two-notes-at-once)
+- [Pin on top](#pin-on-top)
 - [Find and replace](#find-and-replace)
 - [Calc](#calc)
 - [Links and the file tree](#links-and-the-file-tree)
@@ -26,7 +27,7 @@ Everything TempoWriter can do, and how to do it. For a short overview, see the [
 2. Press Ctrl+S to save it, preferably in the folder where you keep your notes. Links, images, versions and Zip it only work in saved notes.
 3. Everything else is in the menu, at the left end of the status bar at the bottom. Rest the mouse on a button to see what it does.
 
-The buttons for Calc, the theme and split view are in the title bar.
+The buttons for Calc, the theme, split view and pinning are in the title bar.
 
 ## Files and tabs
 
@@ -90,9 +91,13 @@ Click the tomato for 25 minutes of writing. When they are over, a 🍅 is added 
 - Click a tab to show that note in the active pane.
 - Drag the line between the panes to resize them, or double-click it to make them equal.
 
+## Pin on top
+
+Alt+P, or the pin button, makes the window small and keeps it above all other windows. Use it to take notes while you read or watch something. You can move and resize it. Alt+P again gives you your usual window back.
+
 ## Find and replace
 
-Ctrl+F opens the search, and Esc closes it. If text is selected, it searches for that. Enter or F3 goes to the next match, Shift+F3 to the previous one.
+Ctrl+F opens the search and closes it again. If text is selected, it searches for that. Enter or F3 goes to the next match, Shift+F3 to the previous one.
 
 | Mode | Finds | Example |
 |---|---|---|
@@ -207,7 +212,7 @@ Versions let you try a direction without losing the text you had. Something like
 
 ## Themes, fonts and other settings
 
-- **Theme:** the theme button goes to the next one. There are five: Sky, Sunset, Jade, Dark and White.
+- **Theme:** the theme button goes to the next one. There are six: Sky, Sunset, Jade, Sanguine, Dark and White.
 - **Appearance**, in the menu under Settings: theme, font, text size, line length, wrapping and line numbers.
 - **Motion**, in the same place: how the text scrolls and the cursor glides. Set the cursor's glide time to 0 to turn it off.
 
@@ -241,6 +246,7 @@ Your settings are remembered. They are in `%APPDATA%\Tempo Write`.
 | F6 | Versions |
 | F8 / Shift+F8 | Next / previous change |
 | Alt+V / Alt+H | Split view side by side / stacked |
+| Alt+P | Pin on top |
 | Alt+Z | Line wrapping |
 | Ctrl+L | Line numbers |
 | Ctrl+scroll | Text size |

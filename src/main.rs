@@ -33,7 +33,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([980.0, 740.0])
-            .with_min_inner_size([770.0, 520.0])
+            .with_min_inner_size(app::MIN_SIZE)
             // The app draws its own title bar.
             .with_decorations(false)
             .with_icon(icon),

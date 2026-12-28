@@ -350,6 +350,7 @@ impl App {
         let paper = Rect::from_center_size(rect.center(), size);
         if let Some(color) = p.paper {
             ui.painter().rect_filled(paper, 14.0, color);
+            super::view::paper_outline(ui, paper, p);
         }
         let mut body = paper.shrink(12.0);
         body.min.y += 28.0;

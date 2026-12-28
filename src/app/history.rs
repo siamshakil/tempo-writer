@@ -554,6 +554,7 @@ impl App {
         let paper = Rect::from_center_size(rect.center(), size);
         if let Some(color) = p.paper {
             ui.painter().rect_filled(paper, 14.0, color);
+            super::view::paper_outline(ui, paper, p);
         }
         let font = self.editor_font(ui.ctx());
         let mut clicked = None;

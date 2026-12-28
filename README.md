@@ -94,7 +94,8 @@ Press F6 and choose **Save version** to keep the note as it is now. Then rewrite
 - **Word goal:** set a target, such as 250 words, and see your progress and words per minute.
 - **Rename:** double-click a tab to rename the note and its file.
 - **Zen mode:** nothing on screen but your text.
-- **Five themes:** Sky, Sunset, Jade, Dark and White, with any installed font.
+- **Pin on top:** a small window that stays above all others (Alt+P).
+- **Six themes:** Sky, Sunset, Jade, Sanguine, Dark and White, with any installed font.
 - **Crash recovery:** unsaved text is back at the next start.
 - **No installer:** one program file.
 
@@ -123,6 +124,7 @@ Oldest first. The [version history](PRD.md#9-version-history) in the product doc
 | | 0.9.9 | Choosing the name of a pasted image |
 | | 0.9.10 | Versions of a note, compared word by word |
 | | 0.9.12 | Zip it, and a menu grouped into View and Settings |
+| 2026-12-29 | 0.9.12 | Pin on top, the Sanguine theme, and closing the search with Ctrl+F |
 
 ## Install
 
@@ -149,7 +151,8 @@ It needs 64-bit Windows 10 or 11, and has been tested on Windows 11.
 | Ctrl+E | File tree |
 | F12 or Ctrl+Shift+Z | Zen mode |
 | F11 | Full screen |
-| Ctrl+F | Find and replace |
+| Alt+P | Pin on top, in a small window |
+| Ctrl+F | Open or close find and replace |
 | Ctrl+scroll | Text size |
 
 All shortcuts are in the [product document](PRD.md#4-keyboard-shortcuts), along with every feature and the known limits.

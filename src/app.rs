@@ -50,6 +50,10 @@ use crate::{
 };
 
 const FONT_SIZES: RangeInclusive<f32> = 10.0..=72.0;
+/// The smallest window, and the size of one that is pinned on top.
+pub const MIN_SIZE: [f32; 2] = [770.0, 520.0];
+const PINNED_SIZE: [f32; 2] = [500.0, 330.0];
+const PINNED_MIN_SIZE: [f32; 2] = [480.0, 260.0];
 /// Characters per line.
 const TEXT_WIDTHS: RangeInclusive<u32> = 40..=140;
 const MAX_GOAL: usize = 100_000;
@@ -100,6 +104,8 @@ enum Command {
     Rename,
     ToggleFullscreen,
     ToggleZen,
+    /// Makes the window small and keeps it above all others, or puts it back.
+    TogglePin,
     ToggleLineNumbers,
     ToggleWrap,
     /// Shows two documents at once, or goes back to one.
@@ -120,7 +126,7 @@ enum Command {
 }
 
 /// Checked in order, so shortcuts with Shift must come before those without.
-const SHORTCUTS: [(Modifiers, Key, Command); 28] = [
+const SHORTCUTS: [(Modifiers, Key, Command); 29] = [
     (CTRL_SHIFT, Key::S, Command::SaveAs),
     (Modifiers::COMMAND, Key::S, Command::Save),
     (Modifiers::COMMAND, Key::N, Command::New),
@@ -135,6 +141,7 @@ const SHORTCUTS: [(Modifiers, Key, Command); 28] = [
     // On some laptops, F12 does something else unless Fn is held.
     (CTRL_SHIFT, Key::Z, Command::ToggleZen),
     (Modifiers::COMMAND, Key::P, Command::LogTime),
+    (Modifiers::ALT, Key::P, Command::TogglePin),
     (Modifiers::COMMAND, Key::Semicolon, Command::InsertDate),
     (Modifiers::NONE, Key::F6, Command::ToggleVersions),
     (Modifiers::SHIFT, Key::F8, Command::PreviousChange),
@@ -227,6 +234,14 @@ enum How {
     Overwrite,
 }
 
+/// The usual window, while a small one is pinned on top.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Unpinned {
+    size: egui::Vec2,
+    position: Option<egui::Pos2>,
+    maximized: bool,
+}
+
 /// A tab's name while it is being edited.
 struct Rename {
     id: u64,
@@ -252,6 +267,7 @@ pub struct App {
     dialog: Option<Dialog>,
     rename: Option<Rename>,
     quitting: bool,
+    unpinned: Option<Unpinned>,
 
     timer: Timer,
     /// Play a sound when a countdown ends.
@@ -357,6 +373,7 @@ impl App {
             dialog: None,
             rename: None,
             quitting: false,
+            unpinned: None,
 
             timer: Timer::default(),
             sound: stored(key::SOUND).is_none_or(|s| s == "true"),
@@ -800,6 +817,7 @@ impl App {
                     .then_some(("Press F12 or Esc to leave".into(), now));
                 self.focus_editor = true;
             }
+            Command::TogglePin => self.toggle_pin(ctx, now),
             Command::ToggleLineNumbers => self.line_numbers = !self.line_numbers,
             Command::ToggleWrap => {
                 self.wrap = !self.wrap;
@@ -818,6 +836,10 @@ impl App {
             Command::ToggleVersions => self.toggle_versions(now),
             Command::NextChange => self.go_to_change(ctx, true, now),
             Command::PreviousChange => self.go_to_change(ctx, false, now),
+            Command::OpenSearch if self.search_open && !self.other_text_selected(ctx) => {
+                self.search_open = false;
+                self.focus_editor = true;
+            }
             Command::OpenSearch => self.open_search(ctx),
             Command::CloseSearch => {
                 self.search_open = false;
@@ -1114,6 +1136,53 @@ impl App {
         })
     }
 
+    /// Pins the window: small, and above all other windows. Or puts it back as it was.
+    fn toggle_pin(&mut self, ctx: &egui::Context, now: Instant) {
+        let send = |command| ctx.send_viewport_cmd(command);
+        if let Some(usual) = self.unpinned.take() {
+            send(ViewportCommand::WindowLevel(egui::WindowLevel::Normal));
+            send(ViewportCommand::InnerSize(usual.size));
+            send(ViewportCommand::MinInnerSize(MIN_SIZE.into()));
+            if let Some(position) = usual.position {
+                send(ViewportCommand::OuterPosition(position));
+            }
+            if usual.maximized {
+                send(ViewportCommand::Maximized(true));
+            }
+            return;
+        }
+        let window = ctx.input(|i| i.viewport().clone());
+        if window.fullscreen == Some(true) {
+            self.notice = Some(("Leave full screen to pin the window".into(), now));
+            return;
+        }
+        let usual = Unpinned {
+            size: ctx.content_rect().size(),
+            position: window.outer_rect.map(|r| r.min),
+            maximized: window.maximized == Some(true),
+        };
+        self.unpinned = Some(usual);
+        if usual.maximized {
+            send(ViewportCommand::Maximized(false));
+        }
+        send(ViewportCommand::MinInnerSize(PINNED_MIN_SIZE.into()));
+        send(ViewportCommand::InnerSize(PINNED_SIZE.into()));
+        if let Some(position) = usual.position {
+            // The top right corner stays where it is.
+            let right = egui::vec2((usual.size.x - PINNED_SIZE[0]).max(0.0), 0.0);
+            send(ViewportCommand::OuterPosition(position + right));
+        }
+        send(ViewportCommand::WindowLevel(egui::WindowLevel::AlwaysOnTop));
+    }
+
+    /// Whether text other than the current match is selected in the note being written in.
+    fn other_text_selected(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.has_focus(editor_id(&self.docs[self.active])))
+            && self.selection(ctx).is_some_and(|range| {
+                !range.is_empty() && self.search.current_match() != Some(range)
+            })
+    }
+
     /// Opens the search bar, looking for the selected text if there is any.
     fn open_search(&mut self, ctx: &egui::Context) {
         let editing = ctx.memory(|m| m.has_focus(editor_id(&self.docs[self.active])));
@@ -1254,6 +1323,11 @@ impl App {
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.dialog = Some(Dialog::Quit);
+        } else if ctx.input(|i| i.viewport().close_requested()) && self.unpinned.is_some() {
+            // The window's size is remembered when it closes, so it gets its usual one first.
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.toggle_pin(ctx, now);
+            ctx.send_viewport_cmd(ViewportCommand::Close);
         }
 
         let title = format!("{} - Tempo Write", tab_label(&self.docs[self.active]));

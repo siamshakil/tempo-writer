@@ -1,6 +1,6 @@
 # TempoWriter
 
-Simple text editor with a live word count, writing timer, split view, linked notes with calculations, image previews and note versions. Built with Rust and egui.
+Simple text editor with most features I need from other applications. Built with Rust and egui.
 
 New features are listed by date under [What was added, and when](#what-was-added-and-when).
 

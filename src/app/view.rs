@@ -1255,9 +1255,7 @@ impl App {
                 {
                     commands.push(Command::LogTime);
                 }
-                if !small {
-                    self.timer_options(ui, p);
-                }
+                self.timer_options(ui, p, small);
                 let reset = UiButton::icon(icon::RESET, "Reset").show(ui, p);
                 if reset.on_hover_text("Reset the timer (Shift+F5)").clicked() {
                     commands.push(Command::ResetTimer);
@@ -1384,17 +1382,21 @@ impl App {
             });
     }
 
-    fn timer_options(&mut self, ui: &mut Ui, p: &Palette) {
+    fn timer_options(&mut self, ui: &mut Ui, p: &Palette, small: bool) {
         let label = match self.timer.mode() {
             _ if self.timer.is_pomodoro() => "Pomodoro",
             Mode::CountUp => "Count up",
             Mode::CountDown => "Countdown",
         };
-        let button = UiButton::text(label)
-            .with_icon(icon::DOWN)
-            .icon_after()
-            .min_width(112.0)
-            .show(ui, p);
+        let button = if small {
+            UiButton::icon(icon::DOWN, label)
+        } else {
+            UiButton::text(label)
+                .with_icon(icon::DOWN)
+                .icon_after()
+                .min_width(112.0)
+        };
+        let button = button.show(ui, p);
         let button = match self.timer.limit_seconds() {
             limit if limit > 0 && self.timer.mode() == Mode::CountUp => {
                 button.on_hover_text(format!("Ends at {}", format_length(limit)))

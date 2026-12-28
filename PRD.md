@@ -124,7 +124,7 @@ A note can be worked on with what belongs to it: images are shown next to the te
 - **Motion window**, in the menu under Settings: distance, duration, soft start and soft stop of scrolling, with a curve of the speed, and the cursor's glide time (0 turns it off). The text can be scrolled while it is open, to try the settings.
 - Theme, text size, line length, wrapping, line numbers and font are together in the Appearance window, in the menu under Settings.
 - Full screen, which hides the title bar.
-- **Pin on top** (Alt+P, or the button left of minimize) makes the window small and keeps it above all others. Its top right corner stays where it is. The clock and the timer's options are hidden while it is narrow. The same again puts the window back, and so does closing the app. Not possible in full screen.
+- **Pin on top** (Alt+P, or the button left of minimize) makes the window small and keeps it above all others. Its top right corner stays where it is. While it is narrow, the clock is hidden, and Log time and the timer's options are icons. The same again puts the window back, and so does closing the app. Not possible in full screen.
 - **Zen mode** hides the title bar, status bar and tabs, and the text area fills the window from edge to edge. They slide in while the mouse is at the top or bottom edge. When a countdown ends, "Time's up!" shows briefly over the text. Works in a window or together with full screen, and is always off at start.
 - Own title bar and app icon. The title bar has buttons for Calc, the theme, split view and pinning. The split view button opens two panes side by side, and closes split view in either direction.
 

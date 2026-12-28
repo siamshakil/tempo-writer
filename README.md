@@ -1,6 +1,8 @@
 # TempoWriter
 
-Simple text editor with most features I need from other applications. Built with Rust and egui.
+Text editor with only essential features, written in Rust and egui.
+
+**[How to use](HOW_TO_USE.md)** explains every feature step by step.
 
 New features are listed by date under [What was added, and when](#what-was-added-and-when).
 

@@ -6,11 +6,11 @@ New features are listed by date under [What was added, and when](#what-was-added
 
 ![An outline on the left and a story draft on the right, with a regex search flipping the dialogue tags](docs/split-view-regex.png)
 
-## Why I made it
+## What problem it solves
 
-I developed this to practice writing, take quick notes and do quick time logging in a simple setting.
+Something between Obsidian and a humble notepad, with only the essential features. It has the potential to replace most existing note apps.
 
-If you are preparing for qualification exams like IELTS or GRE, this might help you.
+It will help if you are preparing for competency exams like IELTS or GRE. It also helps greatly if you are preparing specification-heavy prompts or `.md` files for AI agents.
 
 **Log time** (Ctrl+P) adds the timer's time, such as `[00:18:42]`, at the end of your text. Log it after the plan, the draft and the review, and you can track where your time goes. From the second log on, it also shows the time since the last one, such as `[00:20:12] +1m 30s`. With no timer in use, it adds the time of day instead. Logged times don't count as words.
 

@@ -3,26 +3,17 @@
 
 mod app;
 mod bundle;
-mod calc;
 mod cursor;
-mod diff;
 mod document;
-mod fonts;
-mod links;
-mod motion;
-mod picture;
-mod recovery;
-mod scroll;
 mod search;
-mod sys;
-mod theme;
-mod timer;
-mod title_bar;
 mod tree;
-mod versions;
-mod widgets;
 
 use eframe::egui;
+// The parts that Blood Sheet uses too. Named here, so that `crate::calc` works everywhere.
+use tempo_shared::{
+    calc, diff, fonts, links, motion, picture, recovery, scroll, sys, theme, timer, title_bar,
+    versions, widgets,
+};
 
 /// Also the name of the settings folder, so changing it would lose people's settings.
 const APP_NAME: &str = "Tempo Write";

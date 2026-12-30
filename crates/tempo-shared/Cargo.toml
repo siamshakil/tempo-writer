@@ -1,0 +1,23 @@
+[package]
+name = "tempo-shared"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "What Tempo Write and Blood Sheet have in common"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+chrono.workspace = true
+eframe.workspace = true
+fontdb.workspace = true
+image.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+similar.workspace = true
+
+[target."cfg(windows)".dependencies]
+windows-sys.workspace = true

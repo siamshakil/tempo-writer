@@ -10,7 +10,7 @@ use chrono::{Datelike as _, Timelike as _};
 use zip::{CompressionMethod, DateTime, ZipWriter, write::SimpleFileOptions};
 
 use crate::{
-    document::read_text,
+    file::read_text,
     links::{self, Finder},
     versions,
 };

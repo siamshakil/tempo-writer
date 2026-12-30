@@ -34,7 +34,8 @@ use self::{
 use crate::{
     calc,
     cursor::Cursor,
-    document::{Document, read_text, same_file},
+    document::Document,
+    file::{read_text, same_file},
     fonts::{self, SystemFonts},
     links::{self, Finder, LinkError},
     motion::Motion,

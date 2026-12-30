@@ -313,29 +313,35 @@ Written in Rust with the egui/eframe GUI library, drawn with OpenGL. It opens in
 | `src/app/history.rs` | Versions pane and comparison |
 | `src/app/zipping.rs` | Dialog for zipping a note |
 | `src/app/tests.rs` | Interface tests |
-| `src/widgets.rs` | Buttons and other controls in the app's style |
-| `src/recovery.rs` | Recovery after a crash |
-| `src/sys.rs` | Windows functions: sound, opening, renaming and swapping files, and showing a file in its folder |
-| `src/title_bar.rs` | Title bar and window resizing |
-| `src/document.rs` | Opening, saving and word count |
-| `src/timer.rs` | Timer |
+| `src/document.rs` | A note: its text, name and word count |
 | `src/search.rs` | Find and replace |
-| `src/calc.rs` | Calc: reading, calculating and writing results |
-| `src/calc/tests.rs` | Calc tests |
-| `src/links.rs` | Wikilinks, image links and finding files |
-| `src/picture.rs` | Reading images in the background |
-| `src/versions.rs` | Saving versions and their tree |
 | `src/bundle.rs` | Finding what a note needs and zipping it |
-| `src/diff.rs` | Finding what is different in two texts |
 | `src/tree.rs` | The contents of the file tree |
-| `src/scroll.rs` | Smooth scrolling |
 | `src/cursor.rs` | Gliding cursor |
-| `src/motion.rs` | Settings for scrolling and the cursor |
-| `src/fonts.rs` | Interface, icon and installed fonts |
-| `src/theme.rs` | Theme colours |
 | `.cargo/config.toml` | Builds the C++ runtime into the program, so it starts on any computer |
 | `build.rs` | Puts the icon into the program file |
 | `assets/` | Icon files and the script that draws them (needs Python with Pillow) |
+
+What Blood Sheet will use too is a library in `crates/tempo-shared`. It knows nothing about notes, tabs or this app. Its files, in `src` there:
+
+| File | Purpose |
+|---|---|
+| `widgets.rs` | Buttons and other controls in the app's style |
+| `recovery.rs` | Recovery after a crash |
+| `sys.rs` | Windows functions: sound, opening, renaming and swapping files, and showing a file in its folder |
+| `title_bar.rs` | Title bar and window resizing |
+| `timer.rs` | Timer |
+| `calc.rs` | Calc: reading, calculating and writing results |
+| `calc/tests.rs` | Calc tests |
+| `links.rs` | Wikilinks, image links and finding files |
+| `picture.rs` | Reading images in the background |
+| `versions.rs` | Saving versions and their tree |
+| `diff.rs` | Finding what is different in two texts |
+| `scroll.rs` | Smooth scrolling |
+| `motion.rs` | Settings for scrolling and the cursor |
+| `fonts.rs` | Interface, icon and installed fonts |
+| `theme.rs` | Theme colours |
+| `file.rs` | Reading, safely saving and renaming text files, and noticing changes by other programs |
 
 ### Build and test
 

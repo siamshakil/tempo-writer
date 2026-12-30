@@ -18,7 +18,7 @@ use super::{
     view::{EDGE, dialog_buttons, dialog_title, modal},
 };
 use crate::{
-    document::checked_name,
+    file::checked_name,
     links,
     picture::{self, Picture},
     sys,

@@ -1,15 +1,16 @@
 //! A single open text document.
 
 use std::{
-    fs::{self, File},
-    io::{self, Write as _},
+    io,
     ops::Range,
     path::{Path, PathBuf},
 };
 
-use crate::{calc, recovery::Unsaved, sys};
-
-const BOM: &str = "\u{feff}";
+use crate::{
+    calc,
+    file::{self, FileState, checked_name},
+    recovery::Unsaved,
+};
 
 pub struct Document {
     /// Unique for the lifetime of the app; keeps each tab's cursor and undo history separate.
@@ -20,12 +21,9 @@ pub struct Document {
     /// Whether the user chose `untitled_name`.
     named: bool,
     saved_text: String,
-    crlf: bool,
-    bom: bool,
     words: usize,
     dirty: bool,
-    /// Fingerprint of the file when we last read or wrote it.
-    disk: Option<u64>,
+    file: FileState,
     /// Goes up with every change, to see cheaply whether there was one.
     revision: u64,
 }
@@ -39,20 +37,16 @@ impl Document {
             untitled_name: format!("doc {number:02}.md"),
             named: false,
             saved_text: String::new(),
-            crlf: cfg!(windows),
-            bom: false,
             words: 0,
             dirty: false,
-            disk: None,
+            file: FileState::default(),
             revision: 0,
         }
     }
 
     /// Fails on files that are not UTF-8 text, rather than risk damaging them on save.
     pub fn open(id: u64, path: &Path) -> io::Result<Self> {
-        let bytes = fs::read(path)?;
-        let disk = Some(fingerprint(&bytes));
-        let Decoded { text, crlf, bom } = decode(bytes)?;
+        let (file, text) = FileState::read(path)?;
         Ok(Self {
             id,
             path: Some(path.to_owned()),
@@ -61,25 +55,14 @@ impl Document {
             text,
             untitled_name: String::new(),
             named: false,
-            crlf,
-            bom,
             dirty: false,
-            disk,
+            file,
             revision: 0,
         })
     }
 
     pub fn save_to(&mut self, path: &Path) -> io::Result<()> {
-        let mut out = if self.crlf {
-            self.text.replace('\n', "\r\n")
-        } else {
-            self.text.clone()
-        };
-        if self.bom {
-            out.insert_str(0, BOM);
-        }
-        write_safely(path, out.as_bytes())?;
-        self.disk = Some(fingerprint(out.as_bytes()));
+        self.file.write(path, &self.text)?;
         self.path = Some(path.to_owned());
         self.saved_text.clone_from(&self.text);
         self.dirty = false;
@@ -100,7 +83,7 @@ impl Document {
         }
         if doc.path.is_some() {
             // If the file has changed since the crash, saving will ask.
-            doc.disk = unsaved.disk;
+            doc.file.seen = unsaved.disk;
         }
         doc.text = unsaved.text;
         doc.text_changed();
@@ -112,16 +95,15 @@ impl Document {
             path: self.path.clone(),
             name: self.named.then(|| self.untitled_name.clone()),
             text: self.text.clone(),
-            disk: self.disk,
+            disk: self.file.seen,
         }
     }
 
     /// Whether another program has changed the file since we last read or wrote it.
     pub fn changed_on_disk(&self) -> bool {
-        match (&self.path, self.disk) {
-            (Some(path), Some(disk)) => fs::read(path).is_ok_and(|now| fingerprint(&now) != disk),
-            _ => false,
-        }
+        self.path
+            .as_deref()
+            .is_some_and(|path| self.file.changed(path))
     }
 
     pub fn revision(&self) -> u64 {
@@ -178,14 +160,7 @@ impl Document {
             return Ok(());
         }
         if let Some(path) = &self.path {
-            let new = path.with_file_name(&name);
-            sys::rename_file(path, &new).map_err(|e| match e.kind() {
-                io::ErrorKind::AlreadyExists => io::Error::new(
-                    e.kind(),
-                    format!("There is already a file called {name} in this folder."),
-                ),
-                _ => e,
-            })?;
+            let new = file::rename(path, &name)?;
             self.path = Some(new);
         } else {
             self.untitled_name = name;
@@ -213,134 +188,6 @@ impl Document {
     pub fn is_pristine(&self) -> bool {
         self.path.is_none() && self.text.is_empty() && !self.named
     }
-}
-
-struct Decoded {
-    /// With `\n` at the end of each line.
-    text: String,
-    crlf: bool,
-    bom: bool,
-}
-
-fn decode(bytes: Vec<u8>) -> io::Result<Decoded> {
-    let raw = String::from_utf8(bytes)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "this is not a UTF-8 text file"))?;
-    let (bom, body) = match raw.strip_prefix(BOM) {
-        Some(rest) => (true, rest),
-        None => (false, raw.as_str()),
-    };
-    Ok(Decoded {
-        text: body.replace("\r\n", "\n"),
-        crlf: body.contains("\r\n") || (cfg!(windows) && !body.contains('\n')),
-        bom,
-    })
-}
-
-/// The text of a file, as it would be in a tab.
-pub fn read_text(path: &Path) -> io::Result<String> {
-    Ok(decode(fs::read(path)?)?.text)
-}
-
-/// A name that Windows accepts, with the ending of the old one if it has none.
-pub fn checked_name(name: &str, old: &str) -> io::Result<String> {
-    let invalid = |message: &str| Err(io::Error::new(io::ErrorKind::InvalidInput, message));
-    let name = name.trim().trim_end_matches(['.', ' ']);
-    if name.is_empty() {
-        return invalid("The name is empty.");
-    }
-    if name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|'])
-        || name.contains(char::is_control)
-    {
-        return invalid("A file name can't contain any of these: \\ / : * ? \" < > |");
-    }
-    let device = name.split('.').next().unwrap_or_default().trim_end();
-    let device = device.to_ascii_uppercase();
-    let numbered = |prefix| {
-        device
-            .strip_prefix(prefix)
-            .is_some_and(|n: &str| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
-    };
-    if ["CON", "PRN", "AUX", "NUL"].contains(&device.as_str()) || numbered("COM") || numbered("LPT")
-    {
-        return invalid("Windows doesn't allow this name.");
-    }
-    // The 2 in "draft v1.2" is not a file type.
-    let extension = |name: &str| {
-        let extension = Path::new(name).extension()?.to_str()?;
-        let real = extension.starts_with(|c: char| c.is_ascii_alphabetic())
-            && extension.chars().all(|c| c.is_ascii_alphanumeric());
-        real.then(|| extension.to_owned())
-    };
-    Ok(match (extension(name), extension(old)) {
-        (None, Some(old)) => format!("{name}.{old}"),
-        _ => name.to_owned(),
-    })
-}
-
-/// Whether two paths lead to the same file.
-pub fn same_file(a: &Path, b: &Path) -> bool {
-    a == b
-        || matches!(
-            (fs::canonicalize(a), fs::canonicalize(b)),
-            (Ok(a), Ok(b)) if a == b
-        )
-}
-
-/// FNV-1a. Stays the same between versions of the app, which recovery needs.
-fn fingerprint(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
-        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
-    })
-}
-
-/// Writes a new file and then swaps it in, so a crash leaves either the old or the new text.
-fn write_safely(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    // Follows links, so that they keep pointing to the file.
-    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let (Some(name), false) = (target.file_name(), target.is_dir()) else {
-        return Err(io::Error::new(
-            io::ErrorKind::IsADirectory,
-            "this is a folder, not a file",
-        ));
-    };
-    let temp = target.with_file_name(format!(
-        ".{}.{}.tmp",
-        name.to_string_lossy(),
-        std::process::id()
-    ));
-    let Ok(mut file) = File::create(&temp) else {
-        // Some folders allow changing files but not adding them.
-        return fs::write(&target, bytes);
-    };
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if let Err(e) = written {
-        // For example, the disk is full. The old file is untouched.
-        let _ = fs::remove_file(&temp);
-        return Err(e);
-    }
-    let swapped = if target.exists() {
-        sys::replace_file(&target, &temp)
-    } else {
-        fs::rename(&temp, &target)
-    };
-    if swapped.is_ok() {
-        return Ok(());
-    }
-    // Another program may be holding the file in a way that only prevents swapping it.
-    let mut file = match File::options().write(true).open(&target) {
-        Ok(file) => file,
-        Err(e) => {
-            let _ = fs::remove_file(&temp);
-            return Err(e);
-        }
-    };
-    // If this fails halfway, the temporary file stays, as it has the whole text.
-    file.set_len(0)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    let _ = fs::remove_file(&temp);
-    Ok(())
 }
 
 /// Leaves out `table` blocks, and counts each `{name = value}` as one word.
@@ -391,7 +238,10 @@ fn is_logged_time(word: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
+    use crate::file::same_file;
 
     fn temp_file(name: &str, bytes: &[u8]) -> PathBuf {
         let path = std::env::temp_dir().join(format!("tempo-write-{}-{name}", std::process::id()));

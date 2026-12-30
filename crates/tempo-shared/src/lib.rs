@@ -3,6 +3,7 @@
 
 pub mod calc;
 pub mod diff;
+pub mod file;
 pub mod fonts;
 pub mod links;
 pub mod motion;

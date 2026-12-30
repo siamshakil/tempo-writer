@@ -11,8 +11,8 @@ mod tree;
 use eframe::egui;
 // The parts that Blood Sheet uses too. Named here, so that `crate::calc` works everywhere.
 use tempo_shared::{
-    calc, diff, fonts, links, motion, picture, recovery, scroll, sys, theme, timer, title_bar,
-    versions, widgets,
+    calc, diff, file, fonts, links, motion, picture, recovery, scroll, sys, theme, timer,
+    title_bar, versions, widgets,
 };
 
 /// Also the name of the settings folder, so changing it would lose people's settings.
